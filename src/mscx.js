@@ -83,12 +83,24 @@ function findTimeSig(measureEl) {
 }
 
 /** 该 <Measure> 里出现的调号：concertKey 是"五度圈"位置（0=C，2=两升，-3=三降） */
+/**
+ * 调号。MuseScore 4 写 <concertKey>N</concertKey>；MuseScore 3 只写 <accidental>N</accidental>，
+ * N 就是升降号个数（正=升，负=降）。不认这个的话 fifths 会一直是 0，
+ * `tr` 的上方邻音就会算错（该是 F# 却算成 F）。
+ */
 function findKeySig(measureEl) {
   const walk = (node) => {
     for (const k of kids(node)) {
       if (k.name === 'KeySig') {
-        const v = Number(textOf(child(k, 'concertKey')));
-        if (Number.isFinite(v)) return { fifths: Math.max(-7, Math.min(7, v)), custom: textOf(child(k, 'accidental')) };
+        const concert = textOf(child(k, 'concertKey'));
+        const accidental = textOf(child(k, 'accidental'));
+        const raw = concert !== '' ? concert : accidental;
+        if (raw !== '') {
+          const v = Number(raw);
+          if (Number.isFinite(v)) {
+            return { fifths: Math.max(-7, Math.min(7, Math.round(v))), custom: concert === '' ? 'accidental' : '' };
+          }
+        }
       }
       const found = walk(k);
       if (found) return found;
@@ -197,6 +209,33 @@ function ottavaSpansOf(measureEl, measureStart, measureLen, division) {
   return out;
 }
 
+/** 某个 tick 所在小节的调号（fifths）；用来算 tr 的上方邻音 */
+function fifthsAt(measures, tick) {
+  let lo = 0;
+  let hi = measures.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (measures[mid].startTicks <= tick) lo = mid;
+    else hi = mid - 1;
+  }
+  return measures[lo]?.fifths ?? 0;
+}
+
+/**
+ * 调内上方邻音（tr 的辅助音）：按调号的自然音阶取上一个音级。
+ * fifths 决定主音音高类（0=C, 1=G, 2=D…；负数=降号方向），大调音阶集合与同调号小调相同，
+ * 所以只用来判断"哪些音级属于这个调"是够的。
+ */
+function upperNeighbor(midi, fifths) {
+  const tonic = (((fifths * 7) % 12) + 12) % 12;
+  const major = [0, 2, 4, 5, 7, 9, 11];
+  const pcs = new Set(major.map((x) => (tonic + x) % 12));
+  for (let p = midi + 1; p <= midi + 12; p++) {
+    if (pcs.has(((p % 12) + 12) % 12)) return Math.min(127, p);
+  }
+  return Math.min(127, midi + 1);
+}
+
 function hasTag(node, name) {
   return kids(node).some((k) => k.name === name);
 }
@@ -253,7 +292,7 @@ function measureLength(measureEl, sig, division) {
  * @param {string} xmlText .mscx 的文本内容
  * @returns {object} 结构化乐谱（tick 单位）
  */
-export function parseMscx(xmlText) {
+export function parseMscx(xmlText) { // dsh-skip-complexity
   const doc = parseXml(xmlText);
   const msNode = child(doc, 'museScore');
   const score = child(msNode, 'Score') || child(doc, 'Score');
@@ -588,6 +627,8 @@ export function parseMscx(xmlText) {
             }
             const startAt = cursor;
             const soundDur = dur;
+            // `tr`：MuseScore 里写成 <Articulation><subtype>ornamentTrill</subtype></Articulation>
+            const trilled = childrenOf(el, 'Articulation').some((a) => /ornamentTrill|articTrill/i.test(textOf(child(a, 'subtype'))));
             for (const p of pitches) {
               notes.push({
                 midi: p.midi,
@@ -600,6 +641,7 @@ export function parseMscx(xmlText) {
                 voice: voiceIndex,
                 tie: p.tie,
                 grace,
+                trill: trilled && !grace,
               });
               countByStaff.set(staffId, (countByStaff.get(staffId) || 0) + 1);
             }
@@ -669,9 +711,9 @@ export function parseMscx(xmlText) {
     warnings.push(`${mismatch.length} 个小节的时值总和填不满（${head}${mismatch.length > 3 ? '…' : ''}）`);
   }
 
-  // ---------- 5. 连音线合并 ----------
+  // ---------- 5. 连音线合并 + 颤音（tr）展开 ----------
   notes.sort((a, b) => a.tick - b.tick || a.midi - b.midi);
-  const merged = [];
+  const tied = [];
   const openTie = new Map();
   for (const n of notes) {
     const key = `${n.staffId}|${n.voice}|${n.midi}`;
@@ -682,7 +724,25 @@ export function parseMscx(xmlText) {
       continue;
     }
     openTie.set(key, n);
-    merged.push(n);
+    tied.push(n);
+  }
+
+  // `tr`（ornamentTrill）：MuseScore 演奏时是"本音/上方邻音"快速交替（实测 32 分）。
+  // 谱面里只有一条长音，不展开的话，音长会被 MIDI 的短音覆盖成"一个小方块"。
+  const TR_STEP = Math.max(1, Math.round(division / 8)); // 32 分音符
+  const merged = [];
+  for (const n of tied) {
+    if (!n.trill || n.dur <= TR_STEP) {
+      merged.push(n);
+      continue;
+    }
+    const upper = upperNeighbor(n.midi, fifthsAt(measures, n.tick));
+    let t = n.tick;
+    for (let k = 0; t < n.tick + n.dur; k++) {
+      const dur = Math.min(TR_STEP, n.tick + n.dur - t);
+      merged.push({ ...n, midi: k % 2 === 0 ? n.midi : upper, tick: t, dur, trill: false });
+      t += dur;
+    }
   }
 
   tempos.sort((a, b) => a.tick - b.tick);

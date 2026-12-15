@@ -13,6 +13,7 @@ const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const SUSTAIN_CC = 64;
 const MAX_SUSTAIN = 8;      // 踏板延音上限，防止"一直踩着"把音拖到全曲
 const MIN_DUR = 0.05;
+const GRACE_LEAD = 0.07;    // 倚音在视觉上提前主音多少秒
 
 /** midi 号 → 音名（Tone.Sampler 用字符串触发最不容易出错） */
 export function noteName(midi) {
@@ -344,9 +345,12 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
   const trackByPart = new Map();
   for (const p of usedParts) {
     const family = p.keyboard ? null : stringFamilyOf(p.instrumentId);
+    // 单乐器但没有对应窗格时（例如长笛）按既定规则退回钢琴卷帘，
+    // 不能把没有 family 的乐器塞进弓弦分支，否则 fingeringFor 会拿到 null。
+    const kind = p.keyboard || !family ? 'piano' : 'strings';
     trackByPart.set(p.index, {
       partIndex: p.index,
-      kind: p.keyboard ? 'piano' : 'strings',
+      kind,
       name: p.name,
       instrumentId: p.instrumentId,
       family: family ? family.key : null,
@@ -405,7 +409,7 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
     }
     if (n.grace) {
       // 倚音：贴着主音前面一点点，画成很短的一条（它本来就不占拍子）
-      time = Math.max(0, time - 0.07);
+      time = Math.max(0, time - GRACE_LEAD);
       dur = 0.06;
       track.notes.push({
         midi: n.midi,
@@ -472,6 +476,17 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
 
   const primary = lanes.find((l) => l.kind === 'piano') ?? lanes[0];
   const out = primary ? primary.notes : [];
+  // 完整音频包含所有谱表（包括画面里被忽略的声部）。自动校准需要拿
+  // "音频里最早那个音"对应的谱面时间，不能只看主声部。
+  const allPartsFirstNoteTime = (() => {
+    let min = Infinity;
+    for (const n of parsed.notes ?? []) {
+      let t = toSec(n.tick);
+      if (n.grace) t = Math.max(0, t - GRACE_LEAD);
+      if (t < min) min = t;
+    }
+    return Number.isFinite(min) ? min : null;
+  })();
   const duration = lanes.reduce(
     (m, lane) => lane.notes.reduce((mm, n) => Math.max(mm, n.time + n.dur), m),
     0,
@@ -495,6 +510,7 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
     duration,
     tempoSource,
     midiLastNote,
+    allPartsFirstNoteTime,
     name: name || parsed.title || '',
     /** 每个乐器一个窗格；键盘在前（界面里排下面），弓弦在后 */
     lanes: lanes.map((lane) => ({
@@ -516,10 +532,14 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
       name: p.name,
       instrumentId: p.instrumentId,
       keyboard: p.keyboard,
-      kind: p.keyboard ? 'piano' : 'strings',
+      kind: trackByPart.get(p.index)?.kind ?? (p.keyboard ? 'piano' : 'strings'),
       notes: (trackByPart.get(p.index)?.notes || []).length,
     })),
-    ignoredParts: ignoredParts.map((p) => ({ name: p.name, instrumentId: p.instrumentId })),
+    ignoredParts: ignoredParts.map((p) => ({
+      name: p.name,
+      instrumentId: p.instrumentId,
+      staffIds: p.staffIds ?? [],
+    })),
     mode: singleInstrument ? 'single' : 'multi',
     warnings: parsed.warnings ?? [],
     via: 'mscx',

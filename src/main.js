@@ -265,7 +265,7 @@ async function applyScore(next, { autoPlay = false } = {}) {
       // 每份谱子重建一个播放器；dispose 里会把旧的 <audio> 和 Blob URL 回收
       if (!player) player = new MediaPlayer();
       await player.load(next.audio);
-      calibrateOffsetFromBytes(next.audio);
+      calibrateOffsetFromBytes(next.audio, next.allPartsFirstNoteTime);
       player.setRate?.(speedRate);
       player.setVolumeDb(Number($('vol').value));
       window.__player = player; // 调试：控制台里能看播放器状态
@@ -321,10 +321,12 @@ function scheduleScore() {
 function seekTo(t) {
   const target = clamp(t, 0, totalDuration());
   if (usingAudio()) {
-    player.seek(target);
+    // viewScoreTime() 会再从 player.time() 减去延迟并加上偏移，这里先换回播放器时间域。
+    player.seek(target + currentLatency() - userOffsetMs / 1000);
     return;
   }
-  transport.seconds = startOffset + target; // Tone v15 没有 transport.seek()
+  // 合成路径同理：viewScoreTime() 用的是 transport.seconds - startOffset - latency + offset。
+  transport.seconds = startOffset + target + currentLatency() - userOffsetMs / 1000; // Tone v15 没有 transport.seek()
   piano.releaseAll(); // 跳转前已经排上的长音不该继续响
 }
 
@@ -756,7 +758,7 @@ function buildPartList() {
 let offsetManual = false;
 
 /** 用音频字节离线解码，量出"第一个起声"比谱面第一个音晚多少毫秒 */
-async function calibrateOffsetFromBytes(bytes) {
+async function calibrateOffsetFromBytes(bytes, allPartsFirstNoteTime = null) {
   if (offsetManual || !bytes || !score?.notes?.length) return null;
   let buf;
   try {
@@ -769,7 +771,12 @@ async function calibrateOffsetFromBytes(bytes) {
     return null;
   }
   if (!buf) return null;
-  const firstNote = Math.min(...score.notes.map((n) => n.time));
+  // 初始全混音包含被忽略的声部；主声部首音可能晚于某个被忽略声部的首音。
+  // 主声部的时间已经带 MIDI 吸附/倚音修正，优先保留；再取所有声部中更早的那个。
+  const primaryFirstNote = Math.min(...score.notes.map((n) => n.time));
+  const firstNote = Number.isFinite(allPartsFirstNoteTime)
+    ? Math.min(primaryFirstNote, allPartsFirstNoteTime)
+    : primaryFirstNote;
   if (!Number.isFinite(firstNote)) return null;
 
   const c = buf.getChannelData(0);
@@ -788,8 +795,11 @@ async function calibrateOffsetFromBytes(bytes) {
   }
   const deltaMs = Math.round((onset - firstNote) * 1000);
   if (!Number.isFinite(deltaMs) || deltaMs < 8 || deltaMs > 300) return null;
-  // 声音比画面晚 deltaMs → 把画面也往后推同样多
-  userOffsetMs = -deltaMs;
+  // 声音比画面晚 deltaMs → 把画面也往后推同样多。
+  // 滑块是 10ms 一档（手动调节的精度取舍），自动值也吸附到同一档，
+  // 否则浏览器会把滑块夹到相邻档位、和标签/实际偏移不一致。
+  const step = Math.max(1, Math.round(Number($('lat')?.step) || 10));
+  userOffsetMs = Math.round(-deltaMs / step) * step;
   const slider = $('lat');
   if (slider) slider.value = String(userOffsetMs);
   const label = $('latVal');
@@ -817,6 +827,13 @@ async function prefetchStems({ quiet = false } = {}) {
     // 只有一轨就没有分轨的意义
     return null;
   }
+  // 被忽略的声部仍保留在完整音频里；它们也要有且只有一份分轨，
+  // 否则每条已用谱表的分轨都会带着它们，播放时重复叠加。
+  const ignoredStaffIds = [...new Set(
+    (score.ignoredParts ?? []).flatMap((p) => p.staffIds ?? []),
+  )].sort((a, b) => a - b);
+  const allStaffIds = [...new Set([...staffIds, ...ignoredStaffIds])].sort((a, b) => a - b);
+  const totalStems = staffIds.length + (ignoredStaffIds.length ? 1 : 0);
   const btn = $('partsBtn');
   const label = (txt) => {
     if (btn) btn.textContent = txt;
@@ -824,24 +841,36 @@ async function prefetchStems({ quiet = false } = {}) {
   const token = ++stemsToken;
   const myScore = score;
   stemsPromise = (async () => {
-    if (!quiet) label(`声部 · 备轨 0/${staffIds.length}`);
+    if (!quiet) label(`声部 · 备轨 0/${totalStems}`);
     try {
       const stems = [];
       for (let i = 0; i < staffIds.length; i++) {
         const id = staffIds[i];
-        label(`声部 · 备轨 ${i}/${staffIds.length}`);
-        const cacheKey = `${score.name}|${score.mscxText.length}|stem2:${id}`;
+        label(`声部 · 备轨 ${i}/${totalStems}`);
+        const cacheKey = `${myScore.name}|${myScore.mscxText.length}|stem3:${id}`;
         let hit = await getRender(cacheKey);
         if (!hit?.audio) {
-          const others = staffIds.filter((x) => x !== id);
-          const bytes = await renderMuted(muteStaffs(score.mscxText, others));
+          const others = allStaffIds.filter((x) => x !== id);
+          const bytes = await renderMuted(muteStaffs(myScore.mscxText, others));
           hit = { audio: bytes };
           putRender(cacheKey, hit);
         }
         if (token !== stemsToken || score !== myScore) return; // 换谱了，停止备轨
         stems.push({ key: id, bytes: hit.audio });
       }
-      label(`声部 · 备轨 ${staffIds.length}/${staffIds.length}`);
+      if (ignoredStaffIds.length) {
+        label(`声部 · 备轨 ${staffIds.length}/${totalStems}`);
+        const cacheKey = `${myScore.name}|${myScore.mscxText.length}|stem3:ignored`;
+        let hit = await getRender(cacheKey);
+        if (!hit?.audio) {
+          const bytes = await renderMuted(muteStaffs(myScore.mscxText, staffIds));
+          hit = { audio: bytes };
+          putRender(cacheKey, hit);
+        }
+        if (token !== stemsToken || score !== myScore) return; // 换谱了，停止备轨
+        stems.push({ key: 'ignored', bytes: hit.audio });
+      }
+      label(`声部 · 备轨 ${totalStems}/${totalStems}`);
       await switchToStems(stems, token);
     } catch (err) {
       stemsPromise = null;
@@ -865,10 +894,10 @@ async function switchToStems(stems, token) {
   const next = new MediaPlayer();
   await next.load(stems); // 解码期间旧音轨继续响
   // 再等"能立刻出声"：只等元数据就起播，几条轨的起播时刻会差几十毫秒
-  await next.ready?.();
+  await next.waitReady?.();
   next.setRate?.(speedRate);
-  // 偏移校准要离线解码 2MB：放在起播之前，别和起播抢 CPU
-  if (stems?.[0]?.bytes) await calibrateOffsetFromBytes(stems[0].bytes);
+  // 分轨沿用完整混音时量出的编码延迟；不再拿某一条分轨的首音重新校准，
+  // 否则可能把主声部首音和另一条谱表/被忽略声部的起音错配。
   // 位置要现取：上面等解码的时候旧播放器还在往前放
   const livePos = player ? Math.max(0, player.time()) : pos;
   const old = player;

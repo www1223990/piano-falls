@@ -2,7 +2,7 @@
 // 跑法：node --import ./tools/register.mjs test/test-score-from-mscx.mjs
 import { parseMscx } from '../src/mscx.js';
 import { scoreFromMscx, buildTempoMap } from '../src/score.js';
-import { FIXTURES } from './synth-fixtures.mjs';
+import { FIXTURES, latePrimary, singleFlute } from './synth-fixtures.mjs';
 
 let fails = 0;
 const check = (cond, msg) => {
@@ -121,6 +121,27 @@ console.log('\n=== repeats：反复展开后的时间轴 ===');
   check(near(last.time, secAt(parsed, 15360), 0.02), `最后一个音在 ${last.time.toFixed(3)}s（第 9 小节起点）`);
   check(last.midi === 74, '最后一个音带八度线移调（62 → 74）');
   check(score.lanes.length === 1 && score.lanes[0].kind === 'piano', '单谱表钢琴 → 只画钢琴窗格');
+}
+
+console.log('\n=== latePrimary：完整音频的首音参照包含被忽略声部 ===');
+{
+  const parsed = parseMscx(latePrimary);
+  const score = scoreFromMscx(parsed, { name: 'late-primary' });
+  check(score.notes.length === 1 && near(score.notes[0].time, 1), '主声部（钢琴）第一个音在 1 秒');
+  check(near(score.allPartsFirstNoteTime, 0), '完整音频最早音来自被忽略的长笛（0 秒）');
+  check(score.ignoredParts.length === 1 && score.ignoredParts[0].staffIds.join(',') === '2', '被忽略声部保留谱表 id');
+  check(score.lanes.length === 1 && score.lanes[0].kind === 'piano', '钢琴仍是唯一显示窗格');
+}
+
+console.log('\n=== singleFlute：暂不支持的单乐器退回钢琴窗格 ===');
+{
+  const parsed = parseMscx(singleFlute);
+  const score = scoreFromMscx(parsed, { name: 'single-flute' });
+  check(score.mode === 'single', '单乐器模式');
+  check(score.lanes.length === 1 && score.lanes[0].kind === 'piano', '没有专用窗格时退回钢琴卷帘');
+  check(score.notes.length === 1 && score.notes[0].midi === 79, '音符流仍能读出');
+  check(score.ignoredParts.length === 0, '单乐器不会被当成“无可显示声部”');
+  check(score.parts.length === 1 && score.parts[0].kind === 'piano', '乐器信息也报告 piano 窗格');
 }
 
 console.log(fails === 0 ? '\n全部通过' : `\n${fails} 项失败`);

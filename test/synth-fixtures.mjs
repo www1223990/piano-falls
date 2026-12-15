@@ -226,3 +226,68 @@ export function asMscz(mscxText, mscxName = 'score.mscx') {
 }
 
 export const FIXTURES = { pianoViolin, repeats, singleViolin };
+
+// 暂不支持的管乐单乐器：按既有规则退回钢琴卷帘显示。
+export const singleFlute = `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.70">
+  <Score>
+    <Division>480</Division>
+    <Part id="1">
+      <Staff id="1"/>
+      <trackName>长笛</trackName>
+      <Instrument id="flute">
+        <instrumentId>wind.flutes.flute</instrumentId>
+        <longName>Flute</longName>
+      </Instrument>
+    </Part>
+    <Staff id="1">
+      <Measure>
+        <voice>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Chord><durationType>whole</durationType><Note><pitch>79</pitch></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+  </Score>
+</museScore>
+`;
+
+// 主声部（钢琴）第一小节先休止两拍才进来；被忽略的长笛从 tick 0 就响。
+// 用来验证完整音频的首音校准参照必须包含被忽略的声部。
+export const latePrimary = `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.70">
+  <Score>
+    <Division>480</Division>
+    <Part id="1">
+      <Staff id="1"/>
+      <trackName>钢琴</trackName>
+      <Instrument id="piano">
+        <instrumentId>keyboard.piano</instrumentId>
+      </Instrument>
+    </Part>
+    <Part id="2">
+      <Staff id="2"/>
+      <trackName>长笛</trackName>
+      <Instrument id="flute">
+        <instrumentId>wind.flutes.flute</instrumentId>
+      </Instrument>
+    </Part>
+    <Staff id="1">
+      <Measure>
+        <voice>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Rest><durationType>half</durationType></Rest>
+          <Chord><durationType>half</durationType><Note><pitch>72</pitch></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+    <Staff id="2">
+      <Measure>
+        <voice>
+          <Chord><durationType>whole</durationType><Note><pitch>79</pitch></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+  </Score>
+</museScore>
+`;

@@ -6,20 +6,21 @@
 //
 // 多轨同步（重要，踩过坑）：
 //   换分轨那一刻两条 <audio> 的起播时刻可能差 60~80ms（解码/调度抖动）。
-//   以前的做法是每秒检查一次、跑偏就 `el.currentTime = master` —— 这是错的：
-//   实测**对正在播放的 <audio> 写 currentTime 会让它停顿 56~68ms**
-//   （等于偏差量），于是"修好"的下一秒偏差又回来 → 每秒卡一下、永远修不好。
-//   现在的做法：只测一次偏差，然后用 WebAudio 的 DelayNode 把"早的那条"延后
-//   同一个量（改 delayTime 不会让媒体元素停顿，实测 300ms 内时钟照常走 0.302s）。
-//   静音仍然是 `el.volume`（经过 MediaElementSource 后依然生效，已实测）。
+//   踩过的三个坑：
+//     1. 每秒检查、跑偏就 `el.currentTime = master` —— **对正在播放的 <audio> 写 currentTime
+//        会让它停顿 56~68ms**（等于偏差量），于是"修好"的下一秒偏差又回来 → 每秒卡一下；
+//     2. 改用 WebAudio DelayNode 微调 —— delay 变化本身就是一次滑音（0.03~0.07s 的变化
+//        能被听成"滋～"），跳转/暂停恢复后会被反复触发 → 用户听到的"激光声"；
+//     3. 于是现在只保留一种手段：**一次性硬对齐**（暂停全部 → 统一 currentTime → 继续播），
+//        几十毫秒断续，没有滑音。偏差小于 40ms 就不管。
+//   静音仍然是 `el.volume`，不经过 WebAudio。
 //
 // 接口和 AudioPlayer / StemPlayer 保持一致，main.js 可以无缝替换。
 
-const ALIGN_MIN = 0.02; // 差 20ms 以内就不碰音频通路（已经听不出先后）
-// delay 只能用来修"小偏差"。偏差大到几百毫秒时加 delay，等于让那条轨滑音半秒——
-// 听感就是"滋～"一声（像激光/变调）。这种情况改用一次硬对齐（暂停→对齐→继续）。
-const ALIGN_MAX = 0.12;
-const ALIGN_RAMP = 0.15; // delay 变化的时间常数：太快会有可闻的滑音
+const ALIGN_MIN = 0.04; // 差 40ms 以内不管（听不出先后，也犯不上打断播放）
+// 偏差再大就一次性硬对齐。**不再用 DelayNode 做微调**：实测给 delay 设个 0.03~0.07s
+// 的变化（哪怕时间常数放到 0.15s）都会被听成"滋～"的滑音；跳转/暂停后这种微调更频繁。
+const DESYNC_MAX = 5; // 超过 5 秒的偏差不是抖动，不硬来，交给界面提示
 
 export class MediaPlayer {
   constructor() {
@@ -34,9 +35,6 @@ export class MediaPlayer {
     this.alignTimers = [];
     this.watchTimer = null;
     this._lastHardAlign = 0; // 最近一次"硬对齐"的时间（防抖，1 秒最多一次）
-    this.graph = null; // 多轨对齐用的 WebAudio 链路（只有真的跑偏了才建）
-    this.masterKey = null;
-    this.masterDelay = 0;
 
     // main.js 里有 `player.ctx.state === 'suspended'` 之类的判断，给个等价物。
     // <audio> 被浏览器拦下自动播放时，把 state 置为 suspended，界面就会提示"点一下播放"。
@@ -106,7 +104,8 @@ export class MediaPlayer {
    * 等所有轨"能立刻出声"（canplaythrough）。
    * load() 只等元数据；带着"还没缓冲好"的状态起播，几条轨的起播时刻就会差几十毫秒。
    */
-  async ready(timeout = 2500) {
+  /** 等所有轨进入可立即出声的状态。注意：`ready` 已经是只读布尔 getter。 */
+  async waitReady(timeout = 2500) {
     const els = this._els();
     if (!els.length) return false;
     await Promise.all(
@@ -164,10 +163,8 @@ export class MediaPlayer {
       return this.pendingFrom - left * this.rate;
     }
     if (!this.playing) return this.startOffset;
-    const master = this.tracks.get(this.masterKey) ?? this.tracks.values().next().value;
-    const raw = master?.el.currentTime ?? this.startOffset;
-    // 主轨可能被 delay 链延后过：画面要跟"听到的"那一刻，而不是元素的媒体时间
-    return raw - (this.graph ? this.masterDelay : 0);
+    const master = this.tracks.values().next().value;
+    return master?.el.currentTime ?? this.startOffset;
   }
 
   play({ delay = 0, from = null } = {}) {
@@ -199,7 +196,15 @@ export class MediaPlayer {
         }
       }
       this.playing = true;
-      // 起播后再量一次偏差并纠正（只改 WebAudio delay，不 seek）
+      // 起播时几条轨可能差几十毫秒（尤其是跳转/暂停恢复后）——两轨错开重叠会发出
+      // "呼——"的梳状滤波声；先只让主轨出声，200ms 后放开（对齐由下面的检查负责）。
+      this._bridgeMute();
+      const bridgeTimer = setTimeout(() => {
+        this.alignTimers = this.alignTimers.filter((t) => t !== bridgeTimer);
+        this._releaseBridge();
+      }, 200);
+      this.alignTimers.push(bridgeTimer);
+      // 起播后再量几遍偏差（只用硬对齐，绝不碰 delay / 每帧写 currentTime）
       this._scheduleAlign(400);
       this._scheduleAlign(2500);
       this._startWatch();
@@ -228,6 +233,7 @@ export class MediaPlayer {
     this.playing = false;
     this._clearAlign();
     this._stopWatch();
+    this._releaseBridge(); // 暂停时把被"按住"的轨恢复音量，下次播放重新桥接
   }
 
   seek(t) {
@@ -252,6 +258,7 @@ export class MediaPlayer {
     this.pendingUntil = 0;
     this._clearAlign();
     this._stopWatch();
+    this._releaseBridge();
     for (const t of this.tracks.values()) {
       t.el.pause();
       try {
@@ -268,87 +275,46 @@ export class MediaPlayer {
     return [...this.tracks.values()].map((t) => t.el);
   }
 
-  /** 各轨"正在发声的媒体时间"（媒体时钟 - 已加的延迟）*/
-  _soundTimes() {
-    return [...this.tracks.entries()].map(([key, t]) => {
-      const node = this.graph?.nodes.get(key);
-      return { key, el: t.el, delay: node?.sec ?? 0, sound: t.el.currentTime - (node?.sec ?? 0) };
-    });
-  }
-
-  /** 现在各轨之间的最大偏差（秒）；单轨/未接线时返回 0 */
-  syncSpread() {
-    const items = this._soundTimes();
-    if (items.length < 2) return 0;
-    const ss = items.map((i) => i.sound);
-    return Math.max(...ss) - Math.min(...ss);
-  }
-
   /**
-   * 只在真的跑偏时才建 WebAudio 链路：每个 <audio> → DelayNode → destination。
-   * 走得开就不碰音频通路（少一层风险）。
+   * 起播/跳转后先只让第一条轨出声，避免两条轨错开几十毫秒重叠（梳状滤波=呼啦声）。
+   * 对齐完成（400ms 后）再按各自的静音状态恢复音量。
    */
-  _ensureGraph() {
-    if (this.graph) return this.graph;
-    if (this.tracks.size < 2) return null;
-    const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
-    if (!AC) return null;
-    const ctx = new AC({ latencyHint: 'interactive' });
-    const nodes = new Map();
-    for (const [key, t] of this.tracks) {
-      try {
-        const src = ctx.createMediaElementSource(t.el);
-        const delay = ctx.createDelay(0.5);
-        src.connect(delay).connect(ctx.destination);
-        nodes.set(key, { src, delay, sec: 0 });
-      } catch {
-        // 一个元素一生只能接一次 WebAudio；接不上就退回"不对齐"，千万别 seek
-      }
+  _bridgeMute() {
+    const audible = [...this.tracks.values()].filter((t) => !t.muted);
+    if (audible.length < 2) return; // 只剩一只手在响就不必"按住"
+    for (const t of audible.slice(1)) {
+      t.el.volume = 0;
+      t._bridged = true;
     }
-    if (!nodes.size) {
-      ctx.close?.().catch?.(() => {});
-      return null;
+  }
+
+  _releaseBridge() {
+    for (const t of this.tracks.values()) {
+      if (!t._bridged) continue;
+      delete t._bridged;
+      t.el.volume = t.muted ? 0 : this._linear();
     }
-    ctx.resume?.().catch?.(() => {});
-    this.graph = { ctx, nodes };
-    this.masterKey = [...nodes.keys()][0];
-    this.masterDelay = 0;
-    return this.graph;
+  }
+
+  /** 各轨当前的媒体时间差（秒）；单轨返回 0 */
+  syncSpread() {
+    const els = this._els();
+    if (els.length < 2) return 0;
+    const ts = els.map((el) => (Number.isFinite(el.currentTime) ? el.currentTime : 0));
+    return Math.max(...ts) - Math.min(...ts);
   }
 
   /**
-   * 对齐一次：以最慢的一轨为基准，给其它轨加 delay。
-   * 注意这里**只写 delayTime**，不写 currentTime（写 currentTime 会让元素停顿）。
+   * 对齐一次：只做"一次性硬对齐"，不再用 WebAudio delay 微调。
+   * 曾经的 delay 方案在跳转/暂停恢复后会被反复触发，每次 0.03~0.07s 的 delay 变化
+   * 都是一次可闻的滑音（用户听到的"激光声"）。
    */
   _alignTracks() {
-    if (!this.playing) return;
-    if (this.tracks.size < 2) return;
-    const items = this._soundTimes();
-    const spread = Math.max(...items.map((i) => i.sound)) - Math.min(...items.map((i) => i.sound));
-    if (spread <= ALIGN_MIN) return; // 已经齐了，别动
-    if (spread > ALIGN_MAX) {
-      // 差太多（起播抖动/某条轨被拖慢）：加 delay 会变成可闻的滑音，改成一次性硬对齐
-      this._hardAlign(spread);
-      return;
+    if (this.playing && this.tracks.size > 1) {
+      const spread = this.syncSpread();
+      if (spread > ALIGN_MIN) this._hardAlign(spread);
     }
-
-    const g = this._ensureGraph();
-    if (!g) return;
-    const wired = this._soundTimes();
-    if (wired.some((i) => !g.nodes.has(i.key))) return;
-    const target = Math.min(...wired.map((i) => i.sound));
-    let laggard = wired[0];
-    for (const it of wired) if (it.sound < laggard.sound) laggard = it;
-    for (const it of wired) {
-      const want = Math.max(0, Math.min(ALIGN_MAX, it.sound - target));
-      const node = g.nodes.get(it.key);
-      if (Math.abs(want - node.sec) > 0.004) {
-        node.delay.delayTime.setTargetAtTime(want, g.ctx.currentTime, ALIGN_RAMP);
-        node.sec = want;
-      }
-    }
-    this.masterKey = laggard.key; // 用最慢的一轨当时钟：它的 delay 恒为 0
-    this.masterDelay = 0;
+    this._releaseBridge(); // 对齐窗口结束，把刚才按住的那几条轨放出来
   }
 
   /**
@@ -360,7 +326,7 @@ export class MediaPlayer {
     const now = performance.now();
     if (this._lastHardAlign && now - this._lastHardAlign < 1000) return;
     // 差到几秒以上就不是"抖动"了，对齐会把播放位置往前跳几十秒——宁可报出来，不硬来
-    if (spread > 5) {
+    if (spread > DESYNC_MAX) {
       this.desync = true;
       this.lastHardAlignSpread = +spread.toFixed(3);
       return;
@@ -390,20 +356,6 @@ export class MediaPlayer {
       const p = el.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
     }
-    // delay 全部归零，让时钟重新等于元素时间
-    if (this.graph) {
-      for (const node of this.graph.nodes.values()) {
-        try {
-          node.delay.delayTime.cancelScheduledValues(this.graph.ctx.currentTime);
-          node.delay.delayTime.setValueAtTime(0, this.graph.ctx.currentTime);
-        } catch {
-          /* ignore */
-        }
-        node.sec = 0;
-      }
-    }
-    this.masterKey = null;
-    this.masterDelay = 0;
     this.startOffset = target;
     this.lastHardAlignSpread = +spread.toFixed(3);
   }
@@ -447,17 +399,6 @@ export class MediaPlayer {
   dispose() {
     this._clearAlign();
     this._stopWatch();
-    if (this.graph) {
-      try {
-        for (const node of this.graph.nodes.values()) node.src.disconnect?.();
-        this.graph.ctx.close?.().catch?.(() => {});
-      } catch {
-        /* ignore */
-      }
-      this.graph = null;
-    }
-    this.masterKey = null;
-    this.masterDelay = 0;
     for (const t of this.tracks.values()) {
       try {
         t.el.pause();
