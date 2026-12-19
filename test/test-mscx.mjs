@@ -1,7 +1,13 @@
 // .mscx 解析器：用**自己写的合成谱面**（test/synth-fixtures.mjs）跑，不依赖任何第三方乐谱。
 // 跑法：node test/test-mscx.mjs
 import { parseMscx, isKeyboardInstrument } from '../src/mscx.js';
-import { FIXTURES } from './synth-fixtures.mjs';
+import {
+  FIXTURES,
+  REPEAT_COUNT_XML,
+  REPEAT_MEASURE_V4_XML,
+  REPEAT_VOLTA_START_XML,
+  JUMP_DS_AL_CODA_XML,
+} from './synth-fixtures.mjs';
 
 let fails = 0;
 const check = (cond, msg) => {
@@ -103,6 +109,45 @@ console.log('\n=== repeats：反复结构 ===');
 
   const oct = s.notes.filter((n) => n.midi === 74 && n.tick === 15360);
   check(oct.length === 1, '八度线上的音被移调（谱面写的 62 → 74）');
+}
+
+console.log('\n=== endRepeat 次数：四遍反复 ===');
+{
+  const s = parseMscx(REPEAT_COUNT_XML);
+  check(s.measures.length === 8, `2 小节 × 4 遍 = 8 个播放小节（${s.measures.length}）`);
+  check(s.measures.map((m) => m.index).join(',') === '0,1,0,1,0,1,0,1', '播放顺序 0,1 重复四遍');
+  check(s.notes.filter((n) => n.midi === 60).length === 4, '第 1 小节的 C4 弹 4 次');
+  check(s.notes.filter((n) => n.midi === 62).length === 4, '第 2 小节的 D4 弹 4 次');
+}
+
+console.log('\n=== MuseScore 4 的 % 小节：RepeatMeasure 在 voice 内 ===');
+{
+  const s = parseMscx(REPEAT_MEASURE_V4_XML);
+  check(s.measures.length === 3, `3 个播放小节（${s.measures.length}）`);
+  const c4 = s.notes.filter((n) => n.midi === 60);
+  check(c4.length === 2, `第 2 个播放小节的 RepeatMeasure 借用第 1 小节（C4 出现 ${c4.length} 次）`);
+  check(c4.map((n) => n.tick).join(',') === '0,1920', '两个 C4 分别在 0 和 1920 tick');
+  check(s.notes.filter((n) => n.midi === 62).length === 1, '第 3 小节自己的 D4 不被覆盖');
+}
+
+console.log('\n=== 第二结尾带的 startRepeat 不能重置遍数 ===');
+{
+  const s = parseMscx(REPEAT_VOLTA_START_XML);
+  check(s.measures.map((m) => m.index).join(',') === '0,1,0,2,3', `播放顺序 0,1,0,2,3（实际 ${s.measures.map((m) => m.index).join(',')}）`);
+  check(s.notes.filter((n) => n.midi === 60).length === 2, '反复的第一小节弹 2 次');
+  check(s.notes.filter((n) => n.midi === 64).length === 1, '第二结尾（E4）确实被弹到，没有被跳过');
+  check(s.notes.filter((n) => n.midi === 62).length === 1, '第一结尾只在第一遍弹一次');
+  check(s.notes.filter((n) => n.midi === 65).length === 1, '反复结束后继续弹 F4');
+}
+
+console.log('\n=== D.S. al Coda：跳回 segno、To Coda、Coda ===');
+{
+  const s = parseMscx(JUMP_DS_AL_CODA_XML);
+  const order = s.measures.map((m) => m.index).join(',');
+  check(order === '0,1,2,3,1,4,5', `播放顺序 ${order}（期望 0,1,2,3,1,4,5）`);
+  check(s.notes.filter((n) => n.midi === 62).length === 2, 'Segno 小节（D4）跳回后弹了第二遍');
+  check(s.notes.filter((n) => n.midi === 64).length === 1, 'To Coda 小节只在第一遍弹，跳转时被跳过');
+  check(s.notes.filter((n) => n.midi === 67).length === 1 && s.notes.filter((n) => n.midi === 69).length === 1, 'Coda 与曲终小节正常弹到');
 }
 
 console.log('\n=== singleViolin：单一非键盘乐器 ===');

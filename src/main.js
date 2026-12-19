@@ -44,6 +44,8 @@ const partState = {
 
 /** 分轨是否就绪（每个谱表一轨，静音 = 拉增益，立即生效） */
 let stemsReady = false;
+/** 只有一组声部（例如单把吉他、单把小提琴），不需要分轨；静音走单次重渲 */
+let stemsSkipped = false;
 
 /** 当前应该静音的谱表 id */
 function mutedStaffIds() {
@@ -112,7 +114,7 @@ function renderInfo(score) {
   add('作曲', info.composer);
 
   if (score.parts?.length) {
-    add('乐器', score.parts.map((p) => `${p.name}${p.keyboard ? '（键盘）' : ''}`).join(' · '));
+    add('乐器', score.parts.map((p) => `${p.name}${p.keyboard ? '（键盘）' : p.kind === 'guitar' ? '（吉他）' : ''}`).join(' · '));
   }
   if (score.ignoredParts?.length) add('已忽略', score.ignoredParts.map((p) => p.name).join(' · '));
 
@@ -249,6 +251,7 @@ async function applyScore(next, { autoPlay = false } = {}) {
 
   // 有渲染音频就换掉时钟；没有就沿用 Tone.Transport
   stemsReady = false;
+  stemsSkipped = false;
   stemsPromise = null;
   playerActive = false;
   // 换谱子：旧播放器整个丢掉（<audio> 元素和 Blob URL 都要回收）
@@ -279,6 +282,7 @@ async function applyScore(next, { autoPlay = false } = {}) {
   stage.setScore(score);
   stage.setMeasureVisible($('measures').checked);
   panes?.refresh();
+  syncGuitarUI();
   renderInfo(score);
   window.__score = score; // 调试用：控制台里看音符数据
   score._fullAudio = next.audio; // 原始混音，恢复静音时用
@@ -526,7 +530,7 @@ async function loadFile(file) {
 function boot() {
   try {
     stage = createStage($('stage'));
-    panes = createPanes($('stage'), { stage });
+    panes = createPanes($('stage'), { stage, onChange: syncGuitarUI });
     infoWin = makeWindow($('info'), {
       key: 'piano-falls:info',
       defaultOpen: true,
@@ -556,7 +560,48 @@ function applySavedKeyFrac() {
 }
 
 function keyFracPanes() {
-  return (stage?.getPanes?.() ?? []).filter((p) => !p.hidden && p.kind === 'piano');
+  // 钢琴、弓弦的键盘条、以及吉他三视的左侧 Piano Roll 都支持键盘高度拖动
+  return (stage?.getPanes?.() ?? []).filter(
+    (p) => !p.hidden && (p.kind === 'piano' || p.kind === 'strings' || p.kind === 'guitar-roll'),
+  );
+}
+
+/** 右手/左手图例只对真正的钢琴着色有意义；吉他三视的左侧卷帘按弦色，不是左右手。 */
+function updateHandLegend() {
+  const legend = $('legend');
+  if (!legend) return;
+  const hasPianoPane = (stage?.getPanes?.() ?? []).some((p) => !p.hidden && p.kind === 'piano');
+  legend.style.display = hasPianoPane ? '' : 'none';
+}
+
+function syncModeButton() {
+  const btn = $('modeBtn');
+  if (!btn) return;
+  const locked = stage?.isGuitarThreeView?.() ?? false;
+  const is2d = stage?.getMode?.() === '2d';
+  btn.disabled = locked;
+  btn.textContent = is2d ? '透视 3D' : '平面 2D';
+  btn.classList.toggle('on', !is2d);
+  btn.title = locked ? '吉他三视固定为 2D；退出三视后可切换透视' : '';
+}
+
+function syncLayoutButtons() {
+  const locked = stage?.isGuitarThreeView?.() ?? false;
+  const ids = [['splitV', '窗格上下分栏'], ['splitH', '窗格左右并排'], ['gridBtn', '窗格网格排列']];
+  for (const [id, title] of ids) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.disabled = locked;
+    btn.title = locked ? '三视布局请拖动窗格间的分隔条；退出三视后可切换分栏' : title;
+  }
+}
+
+/** 窗格模式（自动三视/手动三视/切换六弦/退出）变化后同步 DOM 控件 */
+function syncGuitarUI() {
+  updateHandLegend();
+  syncModeButton();
+  syncLayoutButtons();
+  updateGrip();
 }
 
 function updateGrip() {
@@ -646,10 +691,10 @@ $('fileBtn').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', (e) => { loadFile(e.target.files?.[0]); e.target.value = ''; });
 
 $('modeBtn').addEventListener('click', () => {
+  if (stage.isGuitarThreeView?.()) return;
   const next = stage.getMode() === '2d' ? '3d' : '2d';
   stage.setMode(next);
-  $('modeBtn').textContent = next === '2d' ? '透视 3D' : '平面 2D';
-  $('modeBtn').classList.toggle('on', next === '3d');
+  syncGuitarUI();
   refreshHud();
 });
 
@@ -699,7 +744,12 @@ function buildPartList() {
     `<label class="part-link"><input type="checkbox" id="linkSound" ${partState.link ? 'checked' : ''}/>隐藏时同时静音</label>`,
   );
   rows.push(`<div class="part-cache"><span id="cacheInfo">渲染缓存读取中…</span><button id="clearCache" class="pane-reset">清理缓存</button></div>`);
-  el.innerHTML = '<h3>声部</h3>' + rows.join('') + `<div class="part-hint">${stemsReady ? '分轨已就绪：静音即时生效' : '正在准备分轨，就绪前改发声要重渲约 15 秒'}</div>`;
+  const stemHint = stemsReady
+    ? '分轨已就绪：静音即时生效'
+    : stemsSkipped
+      ? '这首曲子只有一组声部：改发声要重渲约 15 秒'
+      : '正在准备分轨，就绪前改发声要重渲约 15 秒';
+  el.innerHTML = '<h3>声部</h3>' + rows.join('') + `<div class="part-hint">${stemHint}</div>`;
 
   el.querySelectorAll('input[type=checkbox]').forEach((cb) => {
     cb.addEventListener('change', () => {
@@ -812,7 +862,13 @@ function applyStemGains() {
   if (!player?.setMute) return false;
   const muted = new Set(mutedStaffIds());
   for (const lane of score?.lanes ?? []) {
-    for (const sid of lane.staffIds ?? []) player.setMute(sid, muted.has(sid));
+    const groups = lane.stemGroups?.length
+      ? lane.stemGroups
+      : (lane.staffIds ?? []).map((id) => ({ key: id, staffIds: [id] }));
+    for (const group of groups) {
+      // 吉他的一组 linked 谱表是一个整体：任一相关谱表静音，整组分轨静音。
+      player.setMute(group.key, (group.staffIds ?? []).some((sid) => muted.has(sid)));
+    }
   }
   return true;
 }
@@ -822,18 +878,35 @@ let stemsPromise = null;
 
 async function prefetchStems({ quiet = false } = {}) {
   if (stemsReady || stemsPromise || !score?.mscxText) return stemsPromise;
-  const staffIds = [...new Set((score.lanes ?? []).flatMap((l) => l.staffIds ?? []))].sort((a, b) => a - b);
-  if (staffIds.length < 2) {
-    // 只有一轨就没有分轨的意义
-    return null;
+  // 分轨单位是"音频组"：钢琴左右手各一组；吉他标准谱+六线谱属于同一组。
+  const groups = [];
+  for (const lane of score.lanes ?? []) {
+    const list = Array.isArray(lane.stemGroups) && lane.stemGroups.length
+      ? lane.stemGroups
+      : (lane.staffIds ?? []).map((id) => ({ key: id, staffIds: [id] }));
+    for (const g of list) {
+      const staffIds = [...new Set(g.staffIds ?? [])].filter(Number.isFinite).sort((a, b) => a - b);
+      if (staffIds.length) groups.push({ key: g.key, staffIds });
+    }
   }
   // 被忽略的声部仍保留在完整音频里；它们也要有且只有一份分轨，
   // 否则每条已用谱表的分轨都会带着它们，播放时重复叠加。
   const ignoredStaffIds = [...new Set(
     (score.ignoredParts ?? []).flatMap((p) => p.staffIds ?? []),
   )].sort((a, b) => a - b);
-  const allStaffIds = [...new Set([...staffIds, ...ignoredStaffIds])].sort((a, b) => a - b);
-  const totalStems = staffIds.length + (ignoredStaffIds.length ? 1 : 0);
+  const ignoredGroup = ignoredStaffIds.length ? { key: 'ignored', staffIds: ignoredStaffIds } : null;
+  const totalStems = groups.length + (ignoredGroup ? 1 : 0);
+  if (totalStems < 2) {
+    // 整首只有一组声部，没有"分轨"可言；静音走一次重渲兜底。
+    stemsSkipped = true;
+    if (!$('partList').hidden) buildPartList();
+    return null;
+  }
+  const usedStaffIds = [...new Set(groups.flatMap((g) => g.staffIds))].sort((a, b) => a - b);
+  const allStaffIds = [...new Set([...usedStaffIds, ...ignoredStaffIds])].sort((a, b) => a - b);
+  // 旧 stem3 缓存是"每个谱表一轨"时代的产物；有吉他的谱子换新版 key，避免读到
+  // 把标准谱/六线谱拆成两条重复轨的旧缓存。纯钢琴/弓弦谱继续用 stem3，不白渲。
+  const stemVersion = (score.lanes ?? []).some((l) => l.kind === 'guitar') ? 'stem4' : 'stem3';
   const btn = $('partsBtn');
   const label = (txt) => {
     if (btn) btn.textContent = txt;
@@ -844,26 +917,26 @@ async function prefetchStems({ quiet = false } = {}) {
     if (!quiet) label(`声部 · 备轨 0/${totalStems}`);
     try {
       const stems = [];
-      for (let i = 0; i < staffIds.length; i++) {
-        const id = staffIds[i];
+      for (let i = 0; i < groups.length; i++) {
+        const group = groups[i];
         label(`声部 · 备轨 ${i}/${totalStems}`);
-        const cacheKey = `${myScore.name}|${myScore.mscxText.length}|stem3:${id}`;
+        const cacheKey = `${myScore.name}|${myScore.mscxText.length}|${stemVersion}:${group.key}${stemVersion === 'stem4' ? `:${group.staffIds.join('.')}` : ''}`;
         let hit = await getRender(cacheKey);
         if (!hit?.audio) {
-          const others = allStaffIds.filter((x) => x !== id);
+          const others = allStaffIds.filter((x) => !group.staffIds.includes(x));
           const bytes = await renderMuted(muteStaffs(myScore.mscxText, others));
           hit = { audio: bytes };
           putRender(cacheKey, hit);
         }
         if (token !== stemsToken || score !== myScore) return; // 换谱了，停止备轨
-        stems.push({ key: id, bytes: hit.audio });
+        stems.push({ key: group.key, bytes: hit.audio });
       }
-      if (ignoredStaffIds.length) {
-        label(`声部 · 备轨 ${staffIds.length}/${totalStems}`);
-        const cacheKey = `${myScore.name}|${myScore.mscxText.length}|stem3:ignored`;
+      if (ignoredGroup) {
+        label(`声部 · 备轨 ${groups.length}/${totalStems}`);
+        const cacheKey = `${myScore.name}|${myScore.mscxText.length}|${stemVersion}:ignored${stemVersion === 'stem4' ? `:${usedStaffIds.join('.')}` : ''}`;
         let hit = await getRender(cacheKey);
         if (!hit?.audio) {
-          const bytes = await renderMuted(muteStaffs(myScore.mscxText, staffIds));
+          const bytes = await renderMuted(muteStaffs(myScore.mscxText, usedStaffIds));
           hit = { audio: bytes };
           putRender(cacheKey, hit);
         }

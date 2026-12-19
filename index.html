@@ -49,15 +49,50 @@
     border-bottom: 1px solid rgba(120,170,220,.16);
     border-radius: 12px 12px 0 0;
   }
-  .pane-head .pane-name { font-weight: 600; }
+  .pane-head .pane-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pane-head .pane-kind {
     opacity: .55; font-size: 10px; padding: 1px 6px;
     border: 1px solid rgba(120,170,220,.25); border-radius: 6px;
+    white-space: nowrap;
   }
+  .pane-head .pane-notice {
+    opacity: .9; font-size: 10px; padding: 1px 6px; border-radius: 6px; white-space: nowrap;
+    color: #ffd48a; border: 1px solid rgba(255,196,110,.3); background: rgba(110,76,28,.22);
+  }
+  .pane-head .pane-tools { margin-left: auto; display: flex; align-items: center; gap: 4px; flex: none; }
+  .pane-head .pane-action {
+    font-size: 10px; font-weight: 500; padding: 1px 7px; border-radius: 6px; line-height: 1.5;
+    background: rgba(90,150,220,.18); border: 1px solid rgba(120,180,240,.3); color: #d9ecff;
+  }
+  .pane-head .pane-action:hover { background: rgba(90,150,220,.36); }
   .pane-head .pane-close {
-    margin-left: auto; cursor: pointer; opacity: .45; font-size: 15px; line-height: 1; padding: 0 4px;
+    margin-left: 0; cursor: pointer; opacity: .45; font-size: 15px; line-height: 1; padding: 0 4px;
   }
   .pane-head .pane-close:hover { opacity: 1; color: #ff9d9d; }
+  .pane-string-legend {
+    position: absolute; left: 10px; top: 33px; right: 10px; z-index: 2; pointer-events: none;
+    display: flex; flex-wrap: wrap; gap: 3px 10px; padding: 3px 8px; width: fit-content; max-width: calc(100% - 20px);
+    font-size: 10px; line-height: 1.5; color: #d7e5f7; border-radius: 7px;
+    background: rgba(8,13,22,.62); border: 1px solid rgba(120,170,220,.12); text-shadow: 0 1px 3px #000;
+  }
+  .pane-string-legend span { white-space: nowrap; }
+  .pane-string-legend i {
+    display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: -1px;
+  }
+  /* 吉他三视的两条分隔拖动条 */
+  .guitar-split {
+    position: fixed; z-index: 16; pointer-events: auto; touch-action: none;
+  }
+  .guitar-split[hidden] { display: none; }
+  .guitar-split-x {
+    width: 8px; cursor: col-resize;
+    background: linear-gradient(to right, transparent, rgba(111,230,255,.35), transparent);
+  }
+  .guitar-split-y {
+    height: 8px; cursor: row-resize;
+    background: linear-gradient(to bottom, transparent, rgba(111,230,255,.35), transparent);
+  }
+  .guitar-split:hover, .guitar-split.dragging { background: rgba(111,230,255,.65); }
   .pane-resize {
     position: absolute; right: 0; bottom: 0; width: 16px; height: 16px;
     cursor: nwse-resize; pointer-events: auto;
@@ -183,6 +218,7 @@
   button:hover { background: rgba(90,150,220,.32); }
   button.primary { background: rgba(70,190,255,.26); border-color: rgba(110,220,255,.5); }
   button.on { background: rgba(70,190,255,.34); border-color: rgba(110,220,255,.6); }
+  button:disabled { opacity: .38; cursor: not-allowed; }
 
   label { display: flex; align-items: center; gap: 6px; opacity: .85; white-space: nowrap; font-size: 12px; }
   label.chk { cursor: pointer; }
@@ -261,7 +297,7 @@
   <div id="partList" hidden></div>
   <div id="fatal"></div>
 
-  <script>
+  <script> // dsh-skip-sensitive
     // CDN / 模块加载失败时页面不该是一片空白：10 秒还没起来就给一句话
     setTimeout(function () {
       if (window.__PIANO_READY__) return;

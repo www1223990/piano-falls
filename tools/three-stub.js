@@ -13,6 +13,7 @@ function makeVec(x = 0, y = 0, z = 0) {
     x, y, z,
     v: [x, y, z],
     set(a, b, c) { this.x = a; this.y = b; this.z = c; this.v = [a, b, c]; return this; },
+    toArray() { return [this.x, this.y, this.z]; },
   };
 }
 
@@ -51,8 +52,57 @@ export class Object3D {
   }
 }
 
+export class Matrix4 {
+  decompose(p, q, s) {
+    p.set(0, 0, 0);
+    s.set(1, 1, 1);
+  }
+}
+
+export class Vector3 {
+  constructor(x = 0, y = 0, z = 0) {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+  }
+  set(x, y, z) {
+    this.x = x;
+    this.y = y;
+    this.z = z;
+    return this;
+  }
+  toArray() {
+    return [this.x, this.y, this.z];
+  }
+}
+
+export class Quaternion {}
+
 export class InstancedBufferAttribute {
   constructor(array) { this.array = array; this.needsUpdate = false; }
+}
+
+export class BufferAttribute {
+  constructor(array, itemSize = 3) {
+    this.array = array;
+    this.itemSize = itemSize;
+    this.needsUpdate = false;
+  }
+  setXYZ(i, x, y, z) {
+    const k = i * this.itemSize;
+    this.array[k] = x;
+    this.array[k + 1] = y;
+    this.array[k + 2] = z;
+  }
+  getX(i) { return this.array[i * this.itemSize] ?? 0; }
+  getY(i) { return this.array[i * this.itemSize + 1] ?? 0; }
+}
+
+export class BufferGeometry {
+  constructor() { this.attributes = {}; }
+  setAttribute(name, attr) { this.attributes[name] = attr; }
+  getAttribute(name) { return this.attributes[name]; }
+  dispose() {}
 }
 
 export class InstancedMesh extends Object3D {
@@ -68,6 +118,7 @@ export class InstancedMesh extends Object3D {
     registry.push(this);
   }
   setMatrixAt(i, m) { this.matrixRows[i] = { p: m.p.slice(), s: m.s.slice() }; }
+  getMatrixAt() {}
   setColorAt(i, color) {
     if (!this.instanceColor) throw new Error('setColorAt 前必须先给 instanceColor 赋值');
     const k = i * 3;
@@ -80,6 +131,16 @@ export class InstancedMesh extends Object3D {
 export class BoxGeometry { constructor(w, h, d) { this.w = w; this.h = h; this.d = d; } }
 export class MeshStandardMaterial { constructor(o = {}) { Object.assign(this, o); } }
 export class MeshBasicMaterial { constructor(o = {}) { Object.assign(this, o); } }
+export class LineBasicMaterial { constructor(o = {}) { Object.assign(this, o); } }
+export class Line {
+  constructor(geometry, material) {
+    this.geometry = geometry;
+    this.material = material;
+    this.position = makeVec();
+    this.scale = makeVec(1, 1, 1);
+    this.visible = true;
+  }
+}
 export class Mesh {
   constructor(geo, mat) {
     this.geometry = geo;
@@ -145,5 +206,11 @@ export class WebGLRenderer {
   constructor() { this.domElement = { tagName: 'CANVAS' }; this.outputColorSpace = ''; this.size = [0, 0]; }
   setPixelRatio() {}
   setSize(w, h) { this.size = [w, h]; }
+  setClearAlpha() {}
+  setClearColor() {}
+  clear() {}
+  setScissorTest() {}
+  setViewport() {}
+  setScissor() {}
   render() {}
 }

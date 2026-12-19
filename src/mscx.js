@@ -240,6 +240,11 @@ function hasTag(node, name) {
   return kids(node).some((k) => k.name === name);
 }
 
+/** 递归查标签（例如 `<RepeatMeasure>` 在 `<voice>` 里面，不是 Measure 的直接子元素） */
+function hasTagDeep(node, name) {
+  return kids(node).some((k) => k.name === name || hasTagDeep(k, name));
+}
+
 /**
  * 反复结尾（volta / "1." "2." 跳线）。
  * 写法：<Spanner type="Volta"><Volta>…<endings>1</endings></Volta>
@@ -266,6 +271,38 @@ function voltaOf(node) {
   };
   walk(node);
   return found;
+}
+
+/** 收集某个节点下面所有指定名字的标签（Marker/Jump 可能在 voice 里面）。 */
+function collectTags(node, name, out = []) {
+  for (const k of kids(node)) {
+    if (k.name === name) out.push(k);
+    collectTags(k, name, out);
+  }
+  return out;
+}
+
+/** MuseScore 的跳转标记：Marker 用 label（segno/coda/codab/fine…）标识落点。 */
+function markerLabelsOf(node) {
+  const labels = [];
+  for (const marker of collectTags(node, 'Marker')) {
+    const label = textOf(child(marker, 'label')).trim().toLowerCase();
+    if (label) labels.push(label);
+  }
+  return labels;
+}
+
+/** Jump 的方向：jumpTo=回哪里，playUntil=往回弹到哪个标记为止，continueAt=之后跳去哪。 */
+function jumpOf(node) {
+  const jumps = [];
+  for (const el of collectTags(node, 'Jump')) {
+    jumps.push({
+      jumpTo: textOf(child(el, 'jumpTo')).trim().toLowerCase(),
+      playUntil: textOf(child(el, 'playUntil')).trim().toLowerCase(),
+      continueAt: textOf(child(el, 'continueAt')).trim().toLowerCase(),
+    });
+  }
+  return jumps;
 }
 
 /** 小节长度：正常由拍号决定；弱起小节用 <len>1/4</len>（以全音符为 1） */
@@ -316,20 +353,46 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
 
     const staffEls = childrenOf(partEl, 'Staff');
     const staffIds = [];
+    const staffInfos = [];
     if (staffEls.length === 0) {
-      staffIds.push(staffCursor++);
+      const id = staffCursor++;
+      staffIds.push(id);
+      staffInfos.push({ id, linkedTo: null, group: '', name: '' });
     } else {
       for (const s of staffEls) {
         const idAttr = Number(attrOf(s, 'id', ''));
+        let id;
         if (Number.isFinite(idAttr) && idAttr > 0) {
-          staffIds.push(idAttr);
+          id = idAttr;
           staffCursor = Math.max(staffCursor, idAttr + 1);
         } else {
           // MuseScore 4.7 起 Part 里的 <Staff> 不再带 id，只能按出现顺序推
-          staffIds.push(staffCursor++);
+          id = staffCursor++;
         }
+        staffIds.push(id);
+        const linkedRaw = textOf(child(s, 'linkedTo')).trim();
+        const linkedTo = linkedRaw !== '' && Number.isFinite(Number(linkedRaw)) ? Number(linkedRaw) : null;
+        const staffType = child(s, 'StaffType');
+        staffInfos.push({
+          id,
+          linkedTo,
+          group: staffType ? attrOf(staffType, 'group', '') || '' : '',
+          name: staffType ? textOf(child(staffType, 'name')) : '',
+        });
       }
     }
+
+    // 吉他的定弦/品数：MuseScore 的 <Instrument><StringData> 给出实际演奏信息。
+    const stringDataEl = instrument ? child(instrument, 'StringData') : null;
+    const rawFrets = stringDataEl ? Number(textOf(child(stringDataEl, 'frets'))) : NaN;
+    const stringOpens = stringDataEl
+      ? childrenOf(stringDataEl, 'string')
+          .map((el) => Number(textOf(el)))
+          .filter((v) => Number.isFinite(v) && v >= 0 && v <= 127)
+      : [];
+    const stringData = stringDataEl
+      ? { frets: Number.isFinite(rawFrets) && rawFrets > 0 ? rawFrets : null, strings: stringOpens }
+      : null;
 
     parts.push({
       index,
@@ -337,6 +400,8 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
       instrumentId,
       instrumentName: textOf(pathOf(partEl, 'Instrument/longName')),
       staffIds,
+      staffInfos,
+      stringData,
       keyboard: isKeyboardInstrument(instrumentId, attrOf(instrument, 'id', '')),
     });
   });
@@ -379,15 +444,24 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
     if (sigHere) sig = sigHere;
     const keyHere = findKeySig(m);
     if (keyHere) key = keyHere;
+    const explicitRepeatCount = Math.max(0, Math.floor(numOf(m, 'repeatCount', 0)));
+    const endRepeatEl = child(m, 'endRepeat');
+    // MuseScore 4 把反复次数写在 <endRepeat>4</endRepeat> 的文本里；
+    // 现代谱子不再有 <repeatCount>。无数字时（<endRepeat/>）仍按默认两遍。
+    const endRepeatCount = endRepeatEl ? Math.max(0, Math.floor(Number(textOf(endRepeatEl)) || 0)) : 0;
     return {
       len: measureLength(m, sig, division),
       sig: { ...sig },
       key: { ...key },
       startRepeat: hasTag(m, 'startRepeat'),
       endRepeat: hasTag(m, 'endRepeat'),
-      repeatCount: Math.max(0, Math.floor(numOf(m, 'repeatCount', 0))),
+      repeatCount: explicitRepeatCount > 0 ? explicitRepeatCount : endRepeatCount,
       volta: voltaOf(m),
-      measureRepeat: hasTag(m, 'measureRepeatCount'),
+      // 两种编码：MuseScore 3/旧测试谱用 measureRepeatCount；MuseScore 4 写作
+      // <voice><RepeatMeasure>…</RepeatMeasure></voice>，外面没有 measureRepeatCount。
+      measureRepeat: hasTag(m, 'measureRepeatCount') || hasTagDeep(m, 'RepeatMeasure'),
+      markers: markerLabelsOf(m),
+      jumps: jumpOf(m),
     };
   });
 
@@ -395,10 +469,35 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
    * 演奏顺序。每项 = { index: 谱面小节下标, src: 用哪一小节的内容 }。
    * `%` 小节重复在谱面里是空的，内容要借上一小节，但时间轴用本小节的。
    */
+  // 跳转/反复落点按 Marker 的 label 查；每张谱只取第一次出现的同名 Marker。
+  const markerByLabel = new Map();
+  for (let i = 0; i < measureCount; i++) {
+    for (const label of measureMeta[i].markers) {
+      if (!markerByLabel.has(label)) markerByLabel.set(label, i);
+    }
+  }
+  const markerIndex = (label) => {
+    const l = String(label || '').trim().toLowerCase();
+    if (!l) return -1;
+    if (l === 'start') return 0;
+    if (l === 'end') return measureCount;
+    return markerByLabel.has(l) ? markerByLabel.get(l) : -1;
+  };
+  // 播放区只认 Marker 作为落点；Jump 里的 jumpTo=end 表示跳到曲终。
+  const jumpTargetIndex = (label) => {
+    const l = String(label || '').trim().toLowerCase();
+    if (l === 'end') return measureCount;
+    return markerIndex(l);
+  };
+
+  const maxPlaybackMeasures = measureCount * 8 + 16;
+  let pendingUntil = null; // { untilIndex, continueIndex }
+  let ignoreResetUntil = -1; // D.S./D.C. 回到前面时，已走过的反复不再重来
+  const usedJumps = new Set();
   const order = buildPlayOrder();
-  if (order.length > measureCount * 1.3 + 4) {
-    // 宁可少画，不能把播放顺序炸开（曾经炸到 14654 音，页面直接卡死）
-    warnings.push(`反复展开结果异常（${order.length} 小节 > 谱面 ${measureCount}），已退回顺序播放`);
+  if (order.length > maxPlaybackMeasures) {
+    // 保留防炸内存上限；正常的反复/4 遍反复（<=8 倍）都能完整展开。
+    warnings.push(`反复展开结果异常（${order.length} 小节 > 谱面 ${measureCount} 的 8 倍上限），已退回顺序播放`);
     order.length = 0;
     for (let i = 0; i < measureCount; i++) order.push({ index: i, src: i });
   }
@@ -431,8 +530,29 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
     let justJumped = false;
     let guard = 0;
     while (i < n && guard++ < n * 8 + 16) {
+      if (ignoreResetUntil >= 0 && i > ignoreResetUntil) ignoreResetUntil = -1;
+      if (pendingUntil && i > pendingUntil.untilIndex) pendingUntil = null;
+      // 往回弹时到了 "To Coda"/"Fine" 标记：跳去 Coda，或在这里停。
+      if (pendingUntil && i === pendingUntil.untilIndex) {
+        const cont = pendingUntil.continueIndex;
+        pendingUntil = null;
+        if (cont >= 0 && cont < n) {
+          i = cont;
+          continue;
+        }
+        break;
+      }
+
       const meta = measureMeta[i];
-      if (meta.startRepeat && !justJumped) {
+      // 第二结尾本身可能带 startRepeat（它往往是新一段反复的起点）。不能因此把
+      // 当前反复的遍数重置成 1，否则正好把第二结尾跳过。D.S./D.C. 的回弹段同理。
+      const atLaterVolta = meta.volta && !meta.volta.endings.includes(1);
+      if (
+        meta.startRepeat &&
+        !justJumped &&
+        !atLaterVolta &&
+        !(ignoreResetUntil >= 0 && i <= ignoreResetUntil)
+      ) {
         sectionStart = i;
         sectionOpen = true;
         curPass = 1;
@@ -472,7 +592,33 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
         }
         sectionOpen = false;
       }
-      i++;
+
+      let jumped = false;
+      for (let k = 0; k < meta.jumps.length; k++) {
+        const key = `${i}|${k}`;
+        if (usedJumps.has(key)) continue;
+        usedJumps.add(key);
+        const j = meta.jumps[k];
+        const target = jumpTargetIndex(j.jumpTo);
+        if (target < 0 || target === i) continue;
+        if (target >= n) {
+          i = n;
+          jumped = true;
+          break;
+        }
+        const source = i;
+        const until = markerIndex(j.playUntil);
+        const cont = markerIndex(j.continueAt);
+        ignoreResetUntil = target <= source ? source : -1;
+        pendingUntil =
+          until >= 0 && until < n
+            ? { untilIndex: until, continueIndex: cont >= 0 && cont < n ? cont : -1 }
+            : null;
+        i = target;
+        jumped = true;
+        break;
+      }
+      if (!jumped) i++;
     }
     return out;
   }
@@ -598,9 +744,23 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
             const shift = shiftAtTick(ottavaRanges.get(staffId), pitchTick);
             const pitches = [];
             for (const noteEl of noteEls) {
-              const midi = numOf(noteEl, 'pitch', NaN) + shift;
+              const rawPitch = numOf(noteEl, 'pitch', NaN);
+              const midi = rawPitch + shift;
               if (!Number.isFinite(midi) || midi < 0 || midi > 127) continue;
-              pitches.push({ midi, tie: isTieStart(noteEl) });
+              // 原谱弦位：MuseScore 的 Note <string>（0=最高弦）与 <fret>。
+              // 原样保留读取结果；不在解析层擅自纠正方向，由 instruments.js 按定弦校验并转换。
+              const rawString = textOf(child(noteEl, 'string')).trim();
+              const rawFret = textOf(child(noteEl, 'fret')).trim();
+              const sourceString = rawString !== '' && Number.isInteger(Number(rawString)) ? Number(rawString) : null;
+              const sourceFret = rawFret !== '' && Number.isInteger(Number(rawFret)) ? Number(rawFret) : null;
+              pitches.push({
+                midi,
+                tie: isTieStart(noteEl),
+                sourcePitch: rawPitch,
+                sourceString,
+                sourceFret,
+                sourceDerived: null,
+              });
             }
             // 两音颤音（TremoloTwoChord）：一个"小节"里写着两个半音符，实际是两组和弦
             // 在整小节内**快速交替**（速度看 <subtype>，c16 = 十六分）。
@@ -642,6 +802,10 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
                 tie: p.tie,
                 grace,
                 trill: trilled && !grace,
+                sourcePitch: p.sourcePitch,
+                sourceString: p.sourceString,
+                sourceFret: p.sourceFret,
+                sourceDerived: p.sourceDerived,
               });
               countByStaff.set(staffId, (countByStaff.get(staffId) || 0) + 1);
             }
@@ -672,6 +836,10 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
             voice: voiceIndex,
             tie: p.tie,
             grace: false,
+            sourcePitch: p.sourcePitch,
+            sourceString: p.sourceString,
+            sourceFret: p.sourceFret,
+            sourceDerived: p.sourceDerived,
           });
           countByStaff.set(staffId, (countByStaff.get(staffId) || 0) + 1);
         }
@@ -714,16 +882,64 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
   // ---------- 5. 连音线合并 + 颤音（tr）展开 ----------
   notes.sort((a, b) => a.tick - b.tick || a.midi - b.midi);
   const tied = [];
-  const openTie = new Map();
+  // 同一个 staff|voice|midi 可能同时有两条连音链（同音双弦/双音）。只保留仍在延续的链首；
+  // 弦位信息齐全时优先匹配同一弦位，缺失时回退到“时间连续”的旧规则。
+  const activeTies = new Map();
+  const sourceIdentity = (n) =>
+    Number.isInteger(n.sourceString) && Number.isInteger(n.sourceFret)
+      ? `${n.sourceString}|${n.sourceFret}`
+      : null;
+  let tieRefingered = 0;
   for (const n of notes) {
     const key = `${n.staffId}|${n.voice}|${n.midi}`;
-    const prev = openTie.get(key);
-    if (prev && prev.tie && Math.abs(prev.tick + prev.dur - n.tick) <= 1) {
+    const active = activeTies.get(key) ?? [];
+    const nSource = sourceIdentity(n);
+    let match = -1;
+    let sourceMismatch = false;
+    // 先找弦位完全一致的链；找不到再退回旧规则（同一 staff/voice/midi 且时间连续）。
+    // 弦位缺失的段不会参与“相同/不同”的判断，所以不会因为某个标签缺失就把连音线拆开。
+    for (let i = 0; i < active.length; i++) {
+      const p = active[i];
+      if (Math.abs(p.tick + p.dur - n.tick) > 1) continue;
+      const pSource = sourceIdentity(p);
+      if (nSource !== null && pSource === nSource) {
+        match = i;
+        break;
+      }
+    }
+    if (match < 0) {
+      for (let i = 0; i < active.length; i++) {
+        const p = active[i];
+        if (Math.abs(p.tick + p.dur - n.tick) > 1) continue;
+        const pSource = sourceIdentity(p);
+        match = i;
+        sourceMismatch = nSource !== null && pSource !== null && nSource !== pSource;
+        break;
+      }
+    }
+    if (match >= 0) {
+      const prev = active[match];
+      // 同一 sustaining 音在连音线后面换到另一根弦（同 MIDI、不同弦/品）是合法的；
+      // 以起音那一段为准，并统计这种 re-fingering，不把它当错误警告。
+      if (sourceMismatch) tieRefingered++;
       prev.dur += n.dur;
       prev.tie = n.tie;
+      // 头段缺弦位、尾段有的话补上；两段都齐全且不同已在上面拒绝合并。
+      if (sourceIdentity(prev) === null && nSource !== null) {
+        prev.sourceString = n.sourceString;
+        prev.sourceFret = n.sourceFret;
+        prev.sourcePitch = n.sourcePitch;
+      }
+      if (!prev.tie) active.splice(match, 1);
+      if (!active.length) activeTies.delete(key);
       continue;
     }
-    openTie.set(key, n);
+    if (n.tie) {
+      active.push(n);
+      activeTies.set(key, active);
+    } else if (!active.length) {
+      activeTies.delete(key);
+    }
     tied.push(n);
   }
 
@@ -740,7 +956,24 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
     let t = n.tick;
     for (let k = 0; t < n.tick + n.dur; k++) {
       const dur = Math.min(TR_STEP, n.tick + n.dur - t);
-      merged.push({ ...n, midi: k % 2 === 0 ? n.midi : upper, tick: t, dur, trill: false });
+      const generated = { ...n, midi: k % 2 === 0 ? n.midi : upper, tick: t, dur, trill: false };
+      if (k % 2 === 1) {
+        // 上方邻音不能直接继承主音的谱面弦位。有显式弦位时按同弦升降推导，
+        // 交给 instruments.js 再校验品数；缺数据或越界时解析器会回退自动算法。
+        if (Number.isInteger(n.sourceString) && Number.isInteger(n.sourceFret)) {
+          const delta = upper - n.midi;
+          generated.sourceString = n.sourceString;
+          generated.sourceFret = n.sourceFret + delta;
+          generated.sourcePitch = (Number.isFinite(n.sourcePitch) ? n.sourcePitch : n.midi) + delta;
+          generated.sourceDerived = 'trill';
+        } else {
+          generated.sourceString = null;
+          generated.sourceFret = null;
+          generated.sourcePitch = null;
+          generated.sourceDerived = null;
+        }
+      }
+      merged.push(generated);
       t += dur;
     }
   }
@@ -777,7 +1010,7 @@ export function parseMscx(xmlText) { // dsh-skip-complexity
     notes: merged,
     tempos: dedupTempos,
     warnings,
-    stats: { notesBeforeTieMerge: notes.length, measures: order.length },
+    stats: { notesBeforeTieMerge: notes.length, measures: order.length, tieRefingered },
   };
 }
 
@@ -811,6 +1044,10 @@ function emitTremolo(notes, a, bPitches, info, countByStaff) {
         voice: info.voice,
         tie: p.tie,
         grace: false,
+        sourcePitch: p.sourcePitch,
+        sourceString: p.sourceString,
+        sourceFret: p.sourceFret,
+        sourceDerived: p.sourceDerived,
       });
       countByStaff.set(info.staffId, (countByStaff.get(info.staffId) || 0) + 1);
     }

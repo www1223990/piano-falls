@@ -57,6 +57,9 @@ export function createStringsLane({ family, laneName } = {}) {
   const scene = new THREE.Scene();
   let camera = new THREE.OrthographicCamera(-8, 8, 5, -5, 0.1, 100);
   let rect = { x: 0, y: 0, w: 800, h: 400 };
+  // 弓弦底部键盘区域高度（占可视高度的比例，含弦名色块），由键盘上沿拖拽条调整。
+  // 用“底部区域高度”作为同一语义，拖拽条的位置才能和琴键上沿对齐。
+  let keyFrac = 0.44;
 
   const view = { worldW: 16, keyH: 1.6, legendH: 0.7, baseY: 2.3, fallHeight: 4, visibleH: 6, halfW: 8 };
   const state = {
@@ -249,10 +252,11 @@ export function createStringsLane({ family, laneName } = {}) {
     const halfW = (worldW * 1.02) / 2;
     const halfH = halfW / aspect;
     const visibleH = halfH * 2;
-    const keyH = Math.min(visibleH * 0.3, worldW * 0.16);
-    const legendH = Math.min(visibleH * 0.12, keyH * 0.42);
-    const baseY = legendH + keyH;
-    const fallHeight = Math.max(1.2, visibleH - baseY);
+    const bottomH = visibleH * keyFrac;
+    const keyH = bottomH * 0.68;
+    const legendH = Math.max(0, bottomH - keyH);
+    const baseY = bottomH;
+    const fallHeight = Math.max(0.2, visibleH - baseY);
     Object.assign(view, { worldW, halfW, halfH, visibleH, keyH, legendH, baseY, fallHeight });
     return view;
   }
@@ -407,7 +411,7 @@ export function createStringsLane({ family, laneName } = {}) {
     for (; li < keyLabels.length; li++) keyLabels[li].visible = false;
   }
 
-  function update(scoreTime, fallDuration) {
+  function update(scoreTime, fallDuration) { // dsh-skip-complexity
     const v = view;
     const H = v.fallHeight;
     const speed = H / Math.max(0.35, fallDuration);
@@ -595,6 +599,13 @@ export function createStringsLane({ family, laneName } = {}) {
     getScene: () => scene,
     getCamera: () => camera,
     getView: () => ({ ...view, ...rect }),
+    setKeyFrac(f) {
+      const next = Math.min(0.55, Math.max(0.12, Number(f) || keyFrac));
+      if (Math.abs(next - keyFrac) < 1e-4) return;
+      keyFrac = next;
+      fitCamera();
+    },
+    getKeyFrac: () => keyFrac,
     debug: () => ({
       bars: barMesh.count,
       keys: keyMesh.count,

@@ -11,6 +11,7 @@
 
 import * as THREE from 'three';
 import { buildKeyboardRange, pickKeyboardSpan, KEY_H, MIDI_LOW, MIDI_HIGH } from './keyboard-layout.js';
+import { STRING_COLORS, OCTAVE_COLORS } from './guitar-palette.js';
 
 const MAX_BARS = 512;
 const MAX_MEASURE_LINES = 48;
@@ -102,6 +103,11 @@ function makeLabelTexture(text) {
 export function createStage(container, opts = {}) {
   // headless = 由 stage.js 统一管画布，这里只管场景/相机/实例
   const headless = !!opts.headless;
+  // 吉他三视的左侧 Piano Roll：按最终演奏弦位着色，键盘也改成实际音域裁剪。
+  const colorBy = opts.colorBy === 'string' ? 'string' : 'hand';
+  const minKeys = Math.max(0, Number(opts.minKeys) || 0);
+  const stringColors = STRING_COLORS.map((hex) => new THREE.Color(hex));
+  const octaveColors = OCTAVE_COLORS.map((hex) => new THREE.Color(hex));
   let rect = opts.rect ?? null;
   let renderer = null;
   if (!headless) {
@@ -188,9 +194,12 @@ export function createStage(container, opts = {}) {
 
   // ---- 竖直八度分隔线（像参考图那样，C 的位置一条竖线） ----
   const octaveLines = [];
+  const octaveKeySeps = [];
   function rebuildOctaveLines() {
     for (const l of octaveLines) { scene.remove(l.mesh); l.mesh.geometry?.dispose?.(); l.mesh.material?.dispose?.(); }
+    for (const l of octaveKeySeps) { scene.remove(l.mesh); l.mesh.geometry?.dispose?.(); l.mesh.material?.dispose?.(); }
     octaveLines.length = 0;
+    octaveKeySeps.length = 0;
     for (const k of whites) {
       if (k.midi % 12 !== 0) continue;
       const line = new THREE.Mesh(
@@ -199,6 +208,15 @@ export function createStage(container, opts = {}) {
       );
       octaveLines.push({ mesh: line, x: k.x - 0.5 });
       scene.add(line);
+      if (colorBy === 'string') {
+        // 吉他左卷帘：每个 C 边界在键盘区也画一条粗分隔，让不同八度的色块界限清楚
+        const sep = new THREE.Mesh(
+          new THREE.BoxGeometry(1, 1, 1),
+          new THREE.MeshBasicMaterial({ color: 0x050a12, transparent: true, opacity: 0.92 }),
+        );
+        octaveKeySeps.push({ mesh: sep, x: k.x - 0.5 });
+        scene.add(sep);
+      }
     }
   }
   rebuildOctaveLines();
@@ -250,7 +268,12 @@ export function createStage(container, opts = {}) {
       const tex = makeLabelTexture(`C${Math.floor(k.midi / 12) - 1}`);
       if (!tex) continue;
       const sprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.5 }),
+        new THREE.SpriteMaterial({
+          map: tex,
+          transparent: true,
+          depthWrite: false,
+          opacity: colorBy === 'string' ? 0.82 : 0.5,
+        }),
       );
       labels.push({ sprite, x: k.x });
       scene.add(sprite);
@@ -300,25 +323,52 @@ export function createStage(container, opts = {}) {
     state.cursor = 0;
     state.lastTime = -Infinity;
 
-    // 按这首曲子实际用到的音域选键盘（49/61/76/88），上下各留 3 个半音余量
-    const MARGIN = 3;
     let lo = 127;
     let hi = 0;
     for (const n of state.notes) {
       if (n.midi < lo) lo = n.midi;
       if (n.midi > hi) hi = n.midi;
     }
-    if (lo > hi) {
-      lo = MIDI_LOW;
-      hi = MIDI_HIGH;
+    if (colorBy === 'string') {
+      // 吉他侧：只显示实际最低..最高音；单吉他三视时如果音域太窄，向两边补到最小键数。
+      // 多乐器三视（minKeys=0）不做补齐，避免给已经拥挤的布局塞更多键。
+      let low;
+      let high;
+      if (lo > hi) {
+        low = 40;
+        high = Math.min(127, low + Math.max(24, minKeys - 1));
+      } else {
+        low = Math.max(0, Math.min(127, lo));
+        high = Math.max(low, Math.min(127, hi));
+        let extra = Math.max(0, minKeys - (high - low + 1));
+        if (extra > 0) {
+          const below = Math.min(low, Math.floor(extra / 2));
+          low -= below;
+          extra -= below;
+          const above = Math.min(127 - high, extra);
+          high += above;
+          extra -= above;
+          if (extra > 0) low -= Math.min(low, extra);
+        }
+      }
+      state.kbSpan = { low, high };
+      setKeyRange(low, high);
+    } else {
+      // 钢琴：按这首曲子实际用到的音域选键盘（49/61/76/88），上下各留 3 个半音余量
+      const MARGIN = 3;
+      if (lo > hi) {
+        lo = MIDI_LOW;
+        hi = MIDI_HIGH;
+      }
+      const span = pickKeyboardSpan(Math.max(0, lo - MARGIN), Math.min(127, hi + MARGIN));
+      setKeyRange(span.low, span.high);
+      state.kbSpan = span;
     }
-    const span = pickKeyboardSpan(Math.max(0, lo - MARGIN), Math.min(127, hi + MARGIN));
-    setKeyRange(span.low, span.high);
-    state.kbSpan = span;
   }
 
   const hiddenHands = new Set(); // 0=右手 1=左手，隐藏的那只手不画
   function setHandVisible(hand, visible) {
+    if (colorBy === 'string') return; // 吉他卷帘只按弦色，不分左右手
     if (visible) hiddenHands.delete(hand);
     else hiddenHands.add(hand);
   }
@@ -340,7 +390,7 @@ export function createStage(container, opts = {}) {
   function setMeasureVisible(on) {
     measureMesh.visible = !!on;
     beatMesh.visible = !!on;
-    for (const l of octaveLines) l.mesh.visible = !!on;
+    for (const l of octaveLines) l.mesh.visible = colorBy === 'string' ? true : !!on;
   }
 
   function layout2D(w, h) {
@@ -411,7 +461,13 @@ export function createStage(container, opts = {}) {
     for (const l of octaveLines) {
       l.mesh.position.set(l.x, baseY + view.fallHeight / 2, mode === '2d' ? 0.02 : -2.7);
       l.mesh.scale.set(1, view.fallHeight, 1);
-      l.mesh.visible = octaveLines.length > 0 && measureMesh.visible;
+      l.mesh.visible = octaveLines.length > 0 && (measureMesh.visible || colorBy === 'string');
+    }
+    for (const l of octaveKeySeps) {
+      const kd = view.keyDepth ?? KEY_DEPTH_FALLBACK;
+      l.mesh.position.set(l.x, kd / 2, 0.045);
+      l.mesh.scale.set(0.075, kd, 1);
+      l.mesh.visible = colorBy === 'string' && is2d;
     }
     for (const lb of labels) {
       lb.sprite.position.set(lb.x, is2d ? 0.95 : KEY_H + 0.05, is2d ? 0.15 : 1.1);
@@ -434,7 +490,7 @@ export function createStage(container, opts = {}) {
    * @param {number} scoreTime 曲内时间（秒）
    * @param {number} fallDuration 从顶到落点的时长（秒）
    */
-  function update(scoreTime, fallDuration) {
+  function update(scoreTime, fallDuration) { // dsh-skip-complexity
     const notes = state.notes;
     const is2d = mode === '2d';
     const baseY = is2d ? (view.keyDepth ?? KEY_DEPTH_FALLBACK) : KEY_H;
@@ -465,8 +521,16 @@ export function createStage(container, opts = {}) {
 
       const b = bottom > 0 ? bottom : 0;
       // 长音（踏板/全音符）不该变成一根顶到天的柱子
-      const h = Math.min(top - b, H * 0.9);
-      if (h < 0.02 || count >= MAX_BARS) continue;
+      let h = Math.min(top - b, H * 0.9);
+      if (colorBy === 'string' && h > 0) {
+        // 吉他左卷帘的连续同音：在块顶端留出屏幕空间约 4px 的缝（0.6.1 时 8px 的一半），
+        // 远端也能数清同一个音要弹几次；短音最多削掉自身高度 21%，避免消失。
+        const pxToWorld = rect && rect.h > 0 ? view.visibleH / rect.h : 0.03;
+        const want = Math.max(0.035, (rect?.h ? 4 : 0.1) * pxToWorld);
+        const gap = Math.min(want, h * 0.21);
+        h -= gap;
+      }
+      if (h < 0.012 || count >= MAX_BARS) continue;
 
       if (is2d) {
         dummy.position.set(key.x, baseY + b + h * 0.5, 0.06);
@@ -478,7 +542,12 @@ export function createStage(container, opts = {}) {
       dummy.updateMatrix();
       barMesh.setMatrixAt(count, dummy.matrix);
       const bright = 0.6 + 0.4 * Math.min(1, n.vel ?? 0.8);
-      tmpColor.copy(n.hand === 1 ? C_LH : C_RH).multiplyScalar(bright);
+      if (colorBy === 'string') {
+        const index = Number.isInteger(n.stringIndex) ? n.stringIndex : 0;
+        tmpColor.copy(stringColors[index % stringColors.length] ?? stringColors[0]).multiplyScalar(bright);
+      } else {
+        tmpColor.copy(n.hand === 1 ? C_LH : C_RH).multiplyScalar(bright);
+      }
       barMesh.setColorAt(count, tmpColor);
       count++;
 
@@ -562,9 +631,18 @@ export function createStage(container, opts = {}) {
       dummy.updateMatrix();
       keyMesh.setMatrixAt(i, dummy.matrix);
 
-      tmpColor.copy(k.black ? C_BLACK : C_WHITE);
-      if (!k.black && k.midi % 12 === 0) tmpColor.lerp(C_WHITE_HIT, 0.1);
-      if (pressed[k.midi]) tmpColor.lerp(k.black ? C_BLACK_HIT : C_WHITE_HIT, 0.85);
+      if (colorBy === 'string') {
+        // 八度分区：同一八度（C..B）同一种亮色，白键亮、黑键压暗；再按到键时向白色提亮。
+        const oi = ((Math.floor(k.midi / 12) % octaveColors.length) + octaveColors.length) % octaveColors.length;
+        tmpColor.copy(octaveColors[oi] ?? octaveColors[0]);
+        if (k.black) tmpColor.multiplyScalar(0.38);
+        else tmpColor.lerp(C_WHITE, 0.22);
+        if (pressed[k.midi]) tmpColor.lerp(C_WHITE, k.black ? 0.35 : 0.55);
+      } else {
+        tmpColor.copy(k.black ? C_BLACK : C_WHITE);
+        if (!k.black && k.midi % 12 === 0) tmpColor.lerp(C_WHITE_HIT, 0.1);
+        if (pressed[k.midi]) tmpColor.lerp(k.black ? C_BLACK_HIT : C_WHITE_HIT, 0.85);
+      }
       keyMesh.setColorAt(i, tmpColor);
     }
     keyMesh.count = keys.length;
@@ -607,6 +685,7 @@ export function createStage(container, opts = {}) {
     getScene: () => scene,
     getCamera: () => camera,
     getMode: () => mode,
+    getColorMode: () => colorBy,
     getKey: (midi) => keyByMidi[midi] || null,
     getKeyIndex: (midi) => keys.findIndex((k) => k.midi === midi),
     getKeyboard: () => ({

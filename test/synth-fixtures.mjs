@@ -252,6 +252,105 @@ export const singleFlute = `<?xml version="1.0" encoding="UTF-8"?>
 </museScore>
 `;
 
+// 吉他谱面弦位：同一 <Note> 上的 <string>（0=最高弦）和 <fret>。
+// 同时测试：Tie 合并保留首段弦位、trill 主音保留/辅助音同弦推导、没有弦位字段的音符。
+export const GUITAR_FINGERING_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.70">
+  <Score>
+    <Division>480</Division>
+    <Part id="1">
+      <Staff id="1"/>
+      <trackName>Guitar</trackName>
+      <Instrument id="guitar">
+        <instrumentId>pluck.guitar.electric</instrumentId>
+        <StringData>
+          <frets>22</frets>
+          <string>40</string><string>45</string><string>50</string>
+          <string>55</string><string>59</string><string>64</string>
+        </StringData>
+      </Instrument>
+    </Part>
+    <Staff id="1">
+      <Measure>
+        <voice>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Tempo><tempo>2</tempo></Tempo>
+          <Chord>
+            <durationType>eighth</durationType>
+            <Note>
+              <pitch>61</pitch><fret>11</fret><string>3</string>
+              <Spanner type="Tie"><Tie/><next><location><fractions>1/8</fractions></location></next></Spanner>
+            </Note>
+          </Chord>
+          <Chord>
+            <durationType>eighth</durationType>
+            <Note><pitch>61</pitch><fret>11</fret><string>3</string></Note>
+          </Chord>
+          <Chord>
+            <durationType>half</durationType>
+            <Articulation><subtype>ornamentTrill</subtype></Articulation>
+            <Note><pitch>64</pitch><fret>9</fret><string>2</string></Note>
+          </Chord>
+          <Rest><durationType>quarter</durationType></Rest>
+        </voice>
+      </Measure>
+      <Measure>
+        <voice>
+          <Chord><durationType>whole</durationType><Note><pitch>67</pitch></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+  </Score>
+</museScore>
+`;
+
+// 同一时刻、同一 MIDI、同一 voice 的两条连音链：D 弦11品与 B 弦2品。
+// 旧 key(staff|voice|midi) 会把两条链混在一起；弦位感知后应各合并各的。
+export const GUITAR_TIE_SOURCE_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.70">
+  <Score>
+    <Division>480</Division>
+    <Part id="1">
+      <Staff id="1"/>
+      <trackName>Guitar</trackName>
+      <Instrument id="guitar">
+        <instrumentId>pluck.guitar.electric</instrumentId>
+        <StringData>
+          <frets>24</frets>
+          <string>40</string><string>45</string><string>50</string>
+          <string>55</string><string>59</string><string>64</string>
+        </StringData>
+      </Instrument>
+    </Part>
+    <Staff id="1">
+      <Measure>
+        <voice>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Tempo><tempo>2</tempo></Tempo>
+          <Chord>
+            <durationType>eighth</durationType>
+            <Note>
+              <pitch>61</pitch><fret>11</fret><string>3</string>
+              <Spanner type="Tie"><Tie/><next><location><fractions>1/8</fractions></location></next></Spanner>
+            </Note>
+            <Note>
+              <pitch>61</pitch><fret>2</fret><string>1</string>
+              <Spanner type="Tie"><Tie/><next><location><fractions>1/8</fractions></location></next></Spanner>
+            </Note>
+          </Chord>
+          <Chord>
+            <durationType>eighth</durationType>
+            <Note><pitch>61</pitch><fret>11</fret><string>3</string></Note>
+            <Note><pitch>61</pitch><fret>2</fret><string>1</string></Note>
+          </Chord>
+          <Rest><durationType>half</durationType></Rest>
+        </voice>
+      </Measure>
+    </Staff>
+  </Score>
+</museScore>
+`;
+
 // 主声部（钢琴）第一小节先休止两拍才进来；被忽略的长笛从 tick 0 就响。
 // 用来验证完整音频的首音校准参照必须包含被忽略的声部。
 export const latePrimary = `<?xml version="1.0" encoding="UTF-8"?>
@@ -285,6 +384,275 @@ export const latePrimary = `<?xml version="1.0" encoding="UTF-8"?>
       <Measure>
         <voice>
           <Chord><durationType>whole</durationType><Note><pitch>79</pitch></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+  </Score>
+</museScore>
+`;
+
+// 吉他：同一个 Part 带标准五线谱 + 六线谱（linked 双谱表），两谱表写的是同一组音。
+// StringData 故意用 22 品，验证窗格会读取谱面自带的品数，而不是写死 24。
+export const GUITAR_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.70">
+  <Score>
+    <Division>480</Division>
+    <Part id="1">
+      <Staff id="1"><StaffType group="pitched"><name>stdNormal</name></StaffType></Staff>
+      <Staff id="2"><StaffType group="tablature"><name>tab6StrSimple</name></StaffType></Staff>
+      <trackName>Guitar</trackName>
+      <Instrument id="guitar">
+        <instrumentId>pluck.guitar.electric</instrumentId>
+        <StringData>
+          <frets>22</frets>
+          <string>40</string><string>45</string><string>50</string>
+          <string>55</string><string>59</string><string>64</string>
+        </StringData>
+      </Instrument>
+    </Part>
+    <Staff id="1">
+      <Measure>
+        <voice>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Tempo><tempo>2</tempo></Tempo>
+          <Chord><durationType>eighth</durationType><Note><pitch>40</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>45</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>50</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>55</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>59</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>64</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>60</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>76</pitch></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+    <Staff id="2">
+      <Measure>
+        <voice>
+          <Chord><durationType>eighth</durationType><Note><pitch>40</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>45</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>50</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>55</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>59</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>64</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>60</pitch></Note></Chord>
+          <Chord><durationType>eighth</durationType><Note><pitch>76</pitch></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+  </Score>
+</museScore>
+`;
+
+// 钢琴 + 吉他（吉他仍带标准谱 + 六线谱两个谱表）：验证多乐器时吉他不再被忽略。
+export const GUITAR_MIXED_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.70">
+  <Score>
+    <Division>480</Division>
+    <Part id="1">
+      <Staff id="1"/>
+      <trackName>Piano</trackName>
+      <Instrument id="piano"><instrumentId>keyboard.piano</instrumentId></Instrument>
+    </Part>
+    <Part id="2">
+      <Staff id="2"><StaffType group="pitched"><name>stdNormal</name></StaffType></Staff>
+      <Staff id="3"><StaffType group="tablature"><name>tab6StrSimple</name></StaffType></Staff>
+      <trackName>Guitar</trackName>
+      <Instrument id="guitar">
+        <instrumentId>pluck.guitar.acoustic</instrumentId>
+        <StringData>
+          <frets>20</frets>
+          <string>40</string><string>45</string><string>50</string>
+          <string>55</string><string>59</string><string>64</string>
+        </StringData>
+      </Instrument>
+    </Part>
+    <Staff id="1">
+      <Measure>
+        <voice>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Tempo><tempo>2</tempo></Tempo>
+          <Chord><durationType>whole</durationType><Note><pitch>60</pitch></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+    <Staff id="2">
+      <Measure>
+        <voice>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Chord><durationType>half</durationType><Note><pitch>40</pitch></Note></Chord>
+          <Rest><durationType>half</durationType></Rest>
+        </voice>
+      </Measure>
+    </Staff>
+    <Staff id="3">
+      <Measure>
+        <voice>
+          <Chord><durationType>half</durationType><Note><pitch>40</pitch></Note></Chord>
+          <Rest><durationType>half</durationType></Rest>
+        </voice>
+      </Measure>
+    </Staff>
+  </Score>
+</museScore>
+`;
+
+// MuseScore 4 的反复次数写法：<endRepeat>4</endRepeat>（没有单独的 repeatCount 元素）。
+// 2 小节 × 4 遍 = 8 个播放小节。
+export const REPEAT_COUNT_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.70">
+  <Score>
+    <Division>480</Division>
+    <Part id="1">
+      <Staff id="1"/>
+      <trackName>Piano</trackName>
+      <Instrument id="piano"><instrumentId>keyboard.piano</instrumentId></Instrument>
+    </Part>
+    <Staff id="1">
+      <Measure>
+        <startRepeat/>
+        <voice>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Tempo><tempo>2</tempo></Tempo>
+          <Chord><durationType>whole</durationType><Note><pitch>60</pitch></Note></Chord>
+        </voice>
+      </Measure>
+      <Measure>
+        <endRepeat>4</endRepeat>
+        <voice>
+          <Chord><durationType>whole</durationType><Note><pitch>62</pitch></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+  </Score>
+</museScore>
+`;
+
+// MuseScore 4.7 的 "%" 小节重复真实写法：RepeatMeasure 在 voice 里面，没有 measureRepeatCount。
+export const REPEAT_MEASURE_V4_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.70">
+  <Score>
+    <Division>480</Division>
+    <Part id="1">
+      <Staff id="1"/>
+      <trackName>Piano</trackName>
+      <Instrument id="piano"><instrumentId>keyboard.piano</instrumentId></Instrument>
+    </Part>
+    <Staff id="1">
+      <Measure>
+        <voice>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Tempo><tempo>2</tempo></Tempo>
+          <Chord><durationType>whole</durationType><Note><pitch>60</pitch></Note></Chord>
+        </voice>
+      </Measure>
+      <Measure>
+        <voice>
+          <RepeatMeasure>
+            <durationType>measure</durationType>
+            <duration>4/4</duration>
+          </RepeatMeasure>
+        </voice>
+      </Measure>
+      <Measure>
+        <voice>
+          <Chord><durationType>whole</durationType><Note><pitch>62</pitch></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+  </Score>
+</museScore>
+`;
+
+// 反复结尾：第二结尾本身又带着 startRepeat。正确顺序应是 0,1,0,2,3，
+// 不能因为第二结尾带 startRepeat 就把当前遍数重置，从而把第二结尾整段跳过。
+export const REPEAT_VOLTA_START_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.70">
+  <Score>
+    <Division>480</Division>
+    <Part id="1">
+      <Staff id="1"/>
+      <trackName>Piano</trackName>
+      <Instrument id="piano"><instrumentId>keyboard.piano</instrumentId></Instrument>
+    </Part>
+    <Staff id="1">
+      <Measure>
+        <startRepeat/>
+        <voice>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Tempo><tempo>2</tempo></Tempo>
+          <Chord><durationType>whole</durationType><Note><pitch>60</pitch></Note></Chord>
+        </voice>
+      </Measure>
+      <Measure>
+        <endRepeat>2</endRepeat>
+        <voice>
+          <Spanner type="Volta"><Volta><endings>1</endings></Volta><next><location><measures>1</measures></location></next></Spanner>
+          <Chord><durationType>whole</durationType><Note><pitch>62</pitch></Note></Chord>
+        </voice>
+      </Measure>
+      <Measure>
+        <startRepeat/>
+        <voice>
+          <Spanner type="Volta"><Volta><endings>2</endings></Volta><next><location><measures>1</measures></location></next></Spanner>
+          <Chord><durationType>whole</durationType><Note><pitch>64</pitch></Note></Chord>
+        </voice>
+      </Measure>
+      <Measure>
+        <voice>
+          <Chord><durationType>whole</durationType><Note><pitch>65</pitch></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+  </Score>
+</museScore>
+`;
+
+// D.S. al Coda：0→1→2→3（跳回 segno）→1→到 To Coda 标记后跳去 Coda(4)→5。
+export const JUMP_DS_AL_CODA_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.70">
+  <Score>
+    <Division>480</Division>
+    <Part id="1">
+      <Staff id="1"/>
+      <trackName>Piano</trackName>
+      <Instrument id="piano"><instrumentId>keyboard.piano</instrumentId></Instrument>
+    </Part>
+    <Staff id="1">
+      <Measure>
+        <voice>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Tempo><tempo>2</tempo></Tempo>
+          <Chord><durationType>whole</durationType><Note><pitch>60</pitch></Note></Chord>
+        </voice>
+      </Measure>
+      <Measure>
+        <voice>
+          <Marker><style>repeat_left</style><text><sym>segno</sym></text><label>segno</label></Marker>
+          <Chord><durationType>whole</durationType><Note><pitch>62</pitch></Note></Chord>
+        </voice>
+      </Measure>
+      <Measure>
+        <voice>
+          <Marker><style>repeat_right</style><text>To Coda</text><label>coda</label></Marker>
+          <Chord><durationType>whole</durationType><Note><pitch>64</pitch></Note></Chord>
+        </voice>
+      </Measure>
+      <Measure>
+        <voice>
+          <Jump><style>repeat_right</style><text>D.S. al Coda</text><jumpTo>segno</jumpTo><playUntil>coda</playUntil><continueAt>codab</continueAt></Jump>
+          <Chord><durationType>whole</durationType><Note><pitch>65</pitch></Note></Chord>
+        </voice>
+      </Measure>
+      <Measure>
+        <voice>
+          <Marker><style>repeat_left</style><text><sym>coda</sym></text><label>codab</label></Marker>
+          <Chord><durationType>whole</durationType><Note><pitch>67</pitch></Note></Chord>
+        </voice>
+      </Measure>
+      <Measure>
+        <voice>
+          <Chord><durationType>whole</durationType><Note><pitch>69</pitch></Note></Chord>
         </voice>
       </Measure>
     </Staff>

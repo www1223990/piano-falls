@@ -7,7 +7,7 @@
 
 import { Midi } from '@tonejs/midi';
 import { describeKey } from './mscx.js';
-import { stringFamilyOf, fingeringFor, stringCrossings } from './instruments.js';
+import { stringFamilyOf, guitarFamilyOf, fingeringFor, stringCrossings } from './instruments.js';
 
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const SUSTAIN_CC = 64;
@@ -326,17 +326,21 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
   const singleInstrument = parts.length <= 1;
   const keyboardParts = parts.filter((p) => p.keyboard);
   const stringParts = parts.filter((p) => !p.keyboard && stringFamilyOf(p.instrumentId));
+  const guitarParts = parts.filter((p) => !p.keyboard && guitarFamilyOf(p.instrumentId));
 
-  // 乐器规则（用户定的，加上弓弦乐器支持后）：
+  // 乐器规则（用户定的，加上弓弦/吉他支持后）：
   //   - 键盘乐器 → 钢琴卷帘
   //   - 弓弦乐器（小提琴/中提琴/大提琴/低音提琴）→ 指板卷帘
-  //   - 单乐器且上面两种都不支持（比如长笛）→ 退化成钢琴画
+  //   - 吉他（pluck.guitar.*）→ 六弦吉他窗格
+  //   - 单乐器且上面都不支持（比如长笛）→ 退化成钢琴画
   //   - 多乐器时其他乐器仍忽略
   let usedParts;
   if (singleInstrument) {
-    usedParts = keyboardParts.length || stringParts.length ? [...keyboardParts, ...stringParts] : parts;
+    usedParts = keyboardParts.length || stringParts.length || guitarParts.length
+      ? [...keyboardParts, ...stringParts, ...guitarParts]
+      : parts;
   } else {
-    usedParts = [...keyboardParts, ...stringParts];
+    usedParts = [...keyboardParts, ...stringParts, ...guitarParts];
   }
   const usedSet = new Set(usedParts.map((p) => p.index));
   const ignoredParts = parts.filter((p) => !usedSet.has(p.index));
@@ -344,10 +348,23 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
   // 每条声部一个"轨道"，UI 上就是一个窗格
   const trackByPart = new Map();
   for (const p of usedParts) {
-    const family = p.keyboard ? null : stringFamilyOf(p.instrumentId);
+    const stringFamily = p.keyboard ? null : stringFamilyOf(p.instrumentId);
+    const guitarFamily = !p.keyboard && !stringFamily ? guitarFamilyOf(p.instrumentId, p.stringData) : null;
+    const family = stringFamily ?? guitarFamily;
     // 单乐器但没有对应窗格时（例如长笛）按既定规则退回钢琴卷帘，
     // 不能把没有 family 的乐器塞进弓弦分支，否则 fingeringFor 会拿到 null。
-    const kind = p.keyboard || !family ? 'piano' : 'strings';
+    const kind = p.keyboard || !family ? 'piano' : guitarFamily ? 'guitar' : 'strings';
+
+    // 吉他的多谱表通常是同一演奏的不同写法（标准五线谱 + linked 六线谱，
+    // 或两种六线谱布局）。一个 Part 只取一份代表谱表：优先有音高的标准谱表，
+    // 没有就取第一条六线谱，避免同一组音画两遍。
+    let noteStaffIds = null;
+    if (kind === 'guitar') {
+      const infos = p.staffInfos ?? [];
+      const canonical = infos.find((s) => s.group !== 'tablature') ?? infos[0];
+      const canonicalId = canonical?.id ?? p.staffIds?.[0];
+      noteStaffIds = canonicalId === undefined ? new Set() : new Set([canonicalId]);
+    }
     trackByPart.set(p.index, {
       partIndex: p.index,
       kind,
@@ -356,6 +373,7 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
       family: family ? family.key : null,
       familyName: family ? family.name : '',
       familyDef: family,
+      noteStaffIds,
       notes: [],
     });
   }
@@ -396,9 +414,33 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
     return candidates[0].dur;
   }
 
+  /**
+   * 把解析器的音符统一成轨道音符。倚音和普通音共用这一处字段白名单，
+   * 以后新增谱面来源字段时不会再出现“一条分支记得加、另一条忘了加”。
+   */
+  function makeTrackNote(n, { time, dur, grace = false }) {
+    return {
+      midi: n.midi,
+      time,
+      dur,
+      soundDur: dur,
+      vel: clamp(n.vel / 127, 0.05, 1),
+      // 谱表给的左右手是权威；单谱表乐器没有手别，才按音高回落
+      hand: n.hand === null || n.hand === undefined ? (n.midi >= 60 ? 0 : 1) : n.hand,
+      part: n.partIndex,
+      // 原谱指法来源字段：解析器有就保留，没有就明确为 null，方便后续显示层统一回退。
+      sourcePitch: Number.isFinite(n.sourcePitch) ? n.sourcePitch : null,
+      sourceString: Number.isInteger(n.sourceString) ? n.sourceString : null,
+      sourceFret: Number.isInteger(n.sourceFret) ? n.sourceFret : null,
+      sourceDerived: n.sourceDerived ?? null,
+      ...(grace ? { grace: true } : {}),
+    };
+  }
+
   for (const n of notes) {
     const track = trackByPart.get(n.partIndex);
     if (!track) continue;
+    if (track.noteStaffIds && !track.noteStaffIds.has(n.staffId)) continue;
     let time = toSec(n.tick);
     let dur = Math.max(0.03, toSec(n.tick + n.dur) - time);
     // 延长/反复导致的大偏差：改用 MIDI 里的真实时间（音频的真相）
@@ -411,31 +453,13 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
       // 倚音：贴着主音前面一点点，画成很短的一条（它本来就不占拍子）
       time = Math.max(0, time - GRACE_LEAD);
       dur = 0.06;
-      track.notes.push({
-        midi: n.midi,
-        time,
-        dur,
-        soundDur: dur,
-        vel: clamp(n.vel / 127, 0.05, 1),
-        hand: n.hand === null || n.hand === undefined ? (n.midi >= 60 ? 0 : 1) : n.hand,
-        part: n.partIndex,
-        grace: true,
-      });
+      track.notes.push(makeTrackNote(n, { time, dur, grace: true }));
       continue;
     }
     // 谱面时值 vs 音频实际发音：以音频为准（否则延音线的长条会比声音多挂一会儿）
     const audioDur = audioDuration(n.midi, time, dur);
     if (audioDur !== null && audioDur > 0.02) dur = audioDur;
-    track.notes.push({
-      midi: n.midi,
-      time,
-      dur,
-      soundDur: dur,
-      vel: clamp(n.vel / 127, 0.05, 1),
-      // 谱表给的左右手是权威；单谱表乐器没有手别，才按音高回落
-      hand: n.hand === null || n.hand === undefined ? (n.midi >= 60 ? 0 : 1) : n.hand,
-      part: n.partIndex,
-    });
+    track.notes.push(makeTrackNote(n, { time, dur }));
   }
 
   // 键盘轨道放前面（界面里在下面），弓弦按出现顺序
@@ -444,11 +468,12 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
     const track = trackByPart.get(p.index);
     track.notes.sort((a, b) => a.time - b.time || a.midi - b.midi);
     if (!track.notes.length) continue;
-    if (track.kind === 'strings') {
+    if (track.kind === 'strings' || track.kind === 'guitar') {
       const fingered = fingeringFor(track.familyDef, track.notes);
       track.notes = fingered.notes;
       track.fingerStats = fingered.stats;
-      track.crossings = stringCrossings(fingered.notes);
+      // 换弦弧线是弓弦连弓语义；吉他换弦是常态，不画弧线，避免和无弓法混淆。
+      if (track.kind === 'strings') track.crossings = stringCrossings(fingered.notes);
       track.stringNames = track.familyDef.strings.map((s) => s.name);
       track.stringOpens = track.familyDef.strings.map((s) => s.open);
     }
@@ -513,20 +538,36 @@ export function scoreFromMscx(parsed, { name = '', timing = null, audioLenHint =
     allPartsFirstNoteTime,
     name: name || parsed.title || '',
     /** 每个乐器一个窗格；键盘在前（界面里排下面），弓弦在后 */
-    lanes: lanes.map((lane) => ({
-      kind: lane.kind,
-      name: lane.name,
-      instrumentId: lane.instrumentId,
-      partIndex: lane.partIndex,
-      staffIds: usedParts.find((p) => p.index === lane.partIndex)?.staffIds ?? [],
-      family: lane.family,
-      familyName: lane.familyName,
-      stringNames: lane.stringNames ?? null,
-      stringOpens: lane.stringOpens ?? null,
-      notes: lane.notes,
-      crossings: lane.crossings ?? [],
-      fingerStats: lane.fingerStats ?? null,
-    })),
+    lanes: lanes.map((lane) => {
+      const part = usedParts.find((p) => p.index === lane.partIndex);
+      const staffIds = part?.staffIds ?? [];
+      let stemGroups;
+      if (lane.kind === 'guitar') {
+        // 同一把吉他的标准谱/六线谱是一个音频组：一份分轨，绝不能按谱表拆成两轨。
+        const key = lane.noteStaffIds ? [...lane.noteStaffIds][0] : (staffIds[0] ?? lane.partIndex);
+        stemGroups = [{ key, staffIds: [...staffIds] }];
+      } else {
+        // 键盘的左右手、弓弦的单谱表都按谱表一轨，保持既有分轨行为。
+        stemGroups = staffIds.map((id) => ({ key: id, staffIds: [id] }));
+      }
+      return {
+        kind: lane.kind,
+        name: lane.name,
+        instrumentId: lane.instrumentId,
+        partIndex: lane.partIndex,
+        staffIds,
+        noteStaffIds: lane.noteStaffIds ? [...lane.noteStaffIds] : null,
+        stemGroups,
+        family: lane.family,
+        familyName: lane.familyName,
+        frets: lane.familyDef?.frets ?? null,
+        stringNames: lane.stringNames ?? null,
+        stringOpens: lane.stringOpens ?? null,
+        notes: lane.notes,
+        crossings: lane.crossings ?? [],
+        fingerStats: lane.fingerStats ?? null,
+      };
+    }),
     // 给界面用：哪些乐器画了、哪些被忽略、为什么
     parts: usedParts.map((p) => ({
       name: p.name,
