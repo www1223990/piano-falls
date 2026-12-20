@@ -87,6 +87,16 @@ export function createPanes(container, { stage, onChange }) {
           .map((x) => `<span><i style="background:${esc(x.color)}"></i>${esc(x.label)}</span>`)
           .join('');
       }
+      // 左右手图例属于钢琴窗格本身：并排/拖动/缩放时跟着钢琴走，不会压在吉他窗格上。
+      if (p.kind === 'piano') {
+        const handLegend = document.createElement('div');
+        handLegend.className = 'pane-hand-legend';
+        handLegend.title = '颜色说明：左手橙色，右手蓝色';
+        handLegend.innerHTML =
+          '<span><i class="lh"></i>左手</span><span><i class="rh"></i>右手</span>';
+        // 放在标题栏右侧的空白区域（关闭按钮左边），不占用也不遮挡下方的音符轨道。
+        head.querySelector('.pane-tools')?.prepend(handLegend);
+      }
       el.append(head);
       if (legend) el.appendChild(legend);
       el.append(resize);

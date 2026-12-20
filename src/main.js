@@ -566,14 +566,6 @@ function keyFracPanes() {
   );
 }
 
-/** 右手/左手图例只对真正的钢琴着色有意义；吉他三视的左侧卷帘按弦色，不是左右手。 */
-function updateHandLegend() {
-  const legend = $('legend');
-  if (!legend) return;
-  const hasPianoPane = (stage?.getPanes?.() ?? []).some((p) => !p.hidden && p.kind === 'piano');
-  legend.style.display = hasPianoPane ? '' : 'none';
-}
-
 function syncModeButton() {
   const btn = $('modeBtn');
   if (!btn) return;
@@ -598,7 +590,6 @@ function syncLayoutButtons() {
 
 /** 窗格模式（自动三视/手动三视/切换六弦/退出）变化后同步 DOM 控件 */
 function syncGuitarUI() {
-  updateHandLegend();
   syncModeButton();
   syncLayoutButtons();
   updateGrip();
