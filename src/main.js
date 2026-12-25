@@ -17,6 +17,7 @@ import { cacheStats, clearRenders, getRender, putRender } from './cache.js';
 import { makeWindow } from './window.js';
 import { muteStaffs, renderMuted } from './mute.js';
 import { VERSION } from './version.js';
+import { rateSyncTrim } from './rate-sync.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -198,6 +199,7 @@ function refreshHud() {
     ? (stemsReady ? 'MuseScore 分轨（可即时静音）' : 'MuseScore 渲染（原谱音色）')
     : piano.kind;
   const ctxSuspended = usingAudio() && player?.ctx && player.ctx.state === 'suspended';
+  const speedTrim = usingAudio() ? rateSyncTrim(player.rate) : 0;
   // 音画诊断：音频时钟 vs 画面时钟（正常应恒等于 输出延迟-偏移，比如 53ms）
   const avDiff = debugAV && usingAudio() ? Math.round((player.time() - viewScoreTime()) * 1000) : null;
   // 直接写，不走 setHud（否则会给自己设一个 6 秒的粘性，fps 再也不更新）
@@ -207,7 +209,7 @@ function refreshHud() {
     `${score.ignoredParts?.length ? ` · 已忽略 ${score.ignoredParts.map((p) => p.name).join('/')}` : ''}` +
     `${stage && stage.getMode() === '3d' ? ' · 3D' : ''}\n` +
     `${fmt(curScoreTime())} / ${fmt(totalDuration())} · ${fps} fps\n` +
-    `音源 ${src}${!usingAudio() && piano.source && piano.kind === 'salamander' ? `（${new URL(piano.source).host}）` : ''} · 输出延迟 ${(lat * 1000).toFixed(0)}ms · 偏移 ${userOffsetMs}ms · 下落 ${fallDuration().toFixed(1)}s${avDiff === null ? '' : ` · 音画差 ${avDiff}ms`}${ctxSuspended ? ' · ⚠ 声音未启用（点一下播放）' : ''}${usingAudio() && player?.desync ? ` · ⚠ 分轨不同步 ${Math.round(player.lastHardAlignSpread * 1000)}ms（重播可恢复）` : ''}`;
+    `音源 ${src}${!usingAudio() && piano.source && piano.kind === 'salamander' ? `（${new URL(piano.source).host}）` : ''} · 输出延迟 ${(lat * 1000).toFixed(0)}ms · 偏移 ${userOffsetMs}ms${speedTrim > 0 ? ` · 变速补偿 ${Math.round(speedTrim * 1000)}ms` : ''} · 下落 ${fallDuration().toFixed(1)}s${avDiff === null ? '' : ` · 音画差 ${avDiff}ms`}${ctxSuspended ? ' · ⚠ 声音未启用（点一下播放）' : ''}${usingAudio() && player?.desync ? ` · ⚠ 分轨不同步 ${Math.round(player.lastHardAlignSpread * 1000)}ms（重播可恢复）` : ''}`;
 }
 
 /** 有原谱音频时以它为时钟（time() 在预备段是负的） */
@@ -217,6 +219,11 @@ function usingAudio() {
 
 function currentLatency() {
   return usingAudio() ? player.latency() : piano.outputLatency();
+}
+
+/** 低速时间伸缩带来的视觉时间补偿（媒体秒）；仅原谱音频路径使用。 */
+function currentSpeedTrim() {
+  return usingAudio() ? rateSyncTrim(player.rate) : 0;
 }
 
 function totalDuration() {
@@ -238,7 +245,7 @@ function curScoreTime() {
 /** 渲染用的曲内时间：扣掉输出延迟，让"看到落地"和"听到声音"对齐 */
 function viewScoreTime() {
   const lat = currentLatency();
-  if (usingAudio()) return player.time() - lat + userOffsetMs / 1000;
+  if (usingAudio()) return player.time() - lat + currentSpeedTrim() + userOffsetMs / 1000;
   return transport.seconds - startOffset - lat + userOffsetMs / 1000;
 }
 
@@ -326,7 +333,7 @@ function seekTo(t) {
   const target = clamp(t, 0, totalDuration());
   if (usingAudio()) {
     // viewScoreTime() 会再从 player.time() 减去延迟并加上偏移，这里先换回播放器时间域。
-    player.seek(target + currentLatency() - userOffsetMs / 1000);
+    player.seek(target + currentLatency() - currentSpeedTrim() - userOffsetMs / 1000);
     return;
   }
   // 合成路径同理：viewScoreTime() 用的是 transport.seconds - startOffset - latency + offset。

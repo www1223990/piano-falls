@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import { pitchName, assignString } from './instruments.js';
 import { buildKeyboardRange, BLACK_PCS } from './keyboard-layout.js';
+import { gapForSpan } from './note-gap.js';
 
 const MAX_BARS = 200;
 const MAX_KEYS = 96;
@@ -522,7 +523,8 @@ export function createStringsLane({ family, laneName } = {}) {
         x = (bLeft + bRight) / 2;
       }
       const b = Math.max(bottom, 0);
-      const h = Math.min(top - b, H * 0.95) - 0.04;
+      let h = Math.min(top - b, H * 0.95);
+      h -= gapForSpan(h, v, rect);
       if (h < 0.02 || count >= MAX_BARS) continue;
 
       dummy.position.set(x, v.baseY + b + h / 2, 0.05);

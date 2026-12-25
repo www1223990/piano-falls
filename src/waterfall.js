@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import { buildKeyboardRange, pickKeyboardSpan, KEY_H, MIDI_LOW, MIDI_HIGH } from './keyboard-layout.js';
 import { STRING_COLORS, OCTAVE_COLORS } from './guitar-palette.js';
+import { gapForSpan } from './note-gap.js';
 
 const MAX_BARS = 512;
 const MAX_MEASURE_LINES = 48;
@@ -522,14 +523,8 @@ export function createStage(container, opts = {}) {
       const b = bottom > 0 ? bottom : 0;
       // 长音（踏板/全音符）不该变成一根顶到天的柱子
       let h = Math.min(top - b, H * 0.9);
-      if (colorBy === 'string' && h > 0) {
-        // 吉他左卷帘的连续同音：在块顶端留出屏幕空间约 4px 的缝（0.6.1 时 8px 的一半），
-        // 远端也能数清同一个音要弹几次；短音最多削掉自身高度 21%，避免消失。
-        const pxToWorld = rect && rect.h > 0 ? view.visibleH / rect.h : 0.03;
-        const want = Math.max(0.035, (rect?.h ? 4 : 0.1) * pxToWorld);
-        const gap = Math.min(want, h * 0.21);
-        h -= gap;
-      }
+      // 2D 瀑布对所有乐器统一留缝（钢琴、吉他三视左卷帘、弓弦等）；3D 保持原几何。
+      if (is2d) h -= gapForSpan(h, view, rect);
       if (h < 0.012 || count >= MAX_BARS) continue;
 
       if (is2d) {

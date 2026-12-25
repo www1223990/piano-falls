@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { assignString, GUITAR_FAMILY } from './instruments.js';
 import { colorForString } from './guitar-palette.js';
+import { gapForSpan } from './note-gap.js';
 
 const MAX_BARS = 240;
 const MAX_LABELS = 80;
@@ -252,7 +253,9 @@ export function createGuitarTimelineLane({ family, laneName } = {}) {
       const { si, pos } = positionOf(n);
       if (si < 0 || si >= nStrings) continue;
       const b = Math.max(bottom, 0);
-      const h = Math.min(top - b, H * 0.95) - 0.025;
+      let h = Math.min(top - b, H * 0.95);
+      if (h <= 0) continue;
+      h -= gapForSpan(h, v, rect);
       if (h < 0.02 || count >= MAX_BARS) continue;
 
       const x = centerX(si);

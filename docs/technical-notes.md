@@ -592,6 +592,49 @@ Tie 两条同音不同弦链、Tie 保留首段弦位、Trill 主音/辅助音�
   它完全位于 26px 高的标题栏中，不占轨道高度，也不再遮挡下落音符；窗格移动/缩放仍自动跟随。
 - 顺序、颜色、归属不变：左手橙色在左、右手蓝色在右；每个 `kind==='piano'` 窗格各一份，其它窗格没有。
 
+### 0.6.5 低速播放的音画补偿
+
+用户反馈 0.25× 时画面比音乐慢十几毫秒。用一个只读浏览器探针验证（`<audio>` → `MediaElementSource`
+→ `ScriptProcessorNode`，44.1kHz 短 WAV，0.5s 处放 1kHz 点击，`preservesPitch` 仅非 1× 开启）：
+
+| 倍率 | 点击到达音频管线时的 `el.currentTime` | 相对点击 0.5s 的差（媒体时间） |
+|---|---|---|
+| 0.25× | 0.48694s | **−13.1ms**（`currentTime` 落后音频） |
+| 0.5× | 0.50362s | +3.6ms |
+| 1× | 0.519655s | +19.7ms |
+| 2× | 0.557669s | +57.7ms |
+
+检测包含 ScriptProcessor 的缓冲/回调延迟，所以 0.5× 以上这些正数不能当作纯输出延迟来扣；
+但 **0.25× 的负值** 与用户“画面落后”的观测方向一致，且墙钟约 52ms。同时 AudioContext
+`baseLatency≈10ms`、`outputLatency≈40ms`；该探针未修改播放链路。
+
+据此新增 `src/rate-sync.js`：`rateSyncTrim(rate)` 返回要加到视觉时间上的媒体秒数。
+0.25×（及更低）=13ms，0.25–0.5× 线性递减到 0（0.375×=6.5ms），≥0.5× 为 0。
+`main.js` 仅原谱音频路径使用：`viewScoreTime = player.time() - currentLatency() + trim + userOffset`；
+`seekTo(t)` 反算 `player.seek(t + currentLatency() - trim - userOffset)`，保证暂停/跳转后视觉时间仍等于目标。
+`refreshHud()` 在低速时显示“变速补偿 13ms”。
+
+**范围与限制**：这是由本次浏览器实测得到的低速时间伸缩补偿，不修改音频速度、音高、MediaPlayer
+硬对齐或桥接静音。0.5×以上保持旧公式；`MediaPlayer.latency()` 仍是 0，硬件输出延迟并未在这个改动里
+重新标定。若用户设备在原速仍有固定偏差，应先另行测量/校准输出延迟，不能靠把 13ms 乘倍率硬套。
+新增 `test/test-rate-sync.mjs` 覆盖边界、线性插值、非法输入以及 view/seek 互逆。
+
+### 0.6.6 连续同音间隙扩展到所有乐器
+
+0.6.1/0.6.2 的 4px 留缝只应用在 `waterfall.js` 的 `colorBy:'string'`（吉他三视左卷帘）分支，
+其他乐器仍然音符首尾相接。现在抽成共享的 `src/note-gap.js`：
+
+- `gapForSpan(span, view, rect)`：有真实视图时按 `4px × view.visibleH / rect.h` 换算成世界单位；
+  没有 rect 时兜底 0.1 世界单位；最多削去该音符原始高度的 21%。**不再使用固定世界单位下限**，
+  否则弓弦小世界比例下 4px 会膨胀成 6px。短音按比例留缝，不消失；底边仍对齐起音。
+- 应用位置：
+  - `waterfall.js`：所有 2D 瀑布（普通钢琴、吉他三视左卷帘、弓弦三视不存在但共用）；3D 透视仍不加缝。
+  - `lane-guitar.js`：默认吉他彩色键盘窗格；移除旧的固定 `.04` 高度扣减，统一用 4px 规则。
+  - `lane-strings.js`：弓弦窗格；同样移除旧的固定 `.04`。
+  - `lane-guitar-timeline.js`：六弦瀑布时间轴；移除旧的 `.025` 底缝，统一用 4px 规则。
+- 新增 `test/test-note-gap.mjs`：公式边界 + 在上述四类渲染器中用两个连续同音音符实测间隔均为约 4.00px。
+  全套 14 个测试文件、39 个文件语法通过。
+
 ## 反复 / 跳转：0.5.1 修掉的四种遗漏
 
 用《Sweet Child O' Mine》对照 MuseScore 4.7.8 导出的 MIDI 逐小节核对，发现旧解析器少掉了
